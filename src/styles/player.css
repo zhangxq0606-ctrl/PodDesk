@@ -131,12 +131,13 @@
 }
 
 .video-deck {
+  position: relative;
+  z-index: 10;
   width: 100%;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--surface-card);
   box-shadow: var(--rim-top), var(--contact-shadow);
-  overflow: hidden;
 }
 
 .video-deck .controls {
@@ -148,7 +149,8 @@
 
 .video-deck .overview-card {
   border: 0;
-  border-radius: 0;
+  border-radius: 0 0 13px 13px;
+  overflow: hidden;
   box-shadow: none;
   background: transparent;
   border-top: 1px solid var(--line);
@@ -293,9 +295,13 @@
 }
 
 .video:hover .video-fs,
-.video:focus-within .video-fs,
-.stage-video-wrap:fullscreen .video-fs {
+.video:focus-within .video-fs {
   opacity: 1;
+}
+
+.stage-video-wrap:fullscreen .video-fs,
+.stage-video-wrap:-webkit-full-screen .video-fs {
+  display: none;
 }
 
 .video-fs:hover {
@@ -358,15 +364,24 @@
   box-shadow: var(--rim-top), var(--contact-shadow);
   background: color-mix(in srgb, var(--overlay) 92%, transparent);
   backdrop-filter: blur(16px);
-  opacity: 0.12;
-  transition: opacity 0.2s var(--ease);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease), visibility 0s linear 0.18s;
 }
 
+.stage-video-wrap:fullscreen.fs-hud-open .controls,
 .stage-video-wrap:fullscreen .controls:hover,
 .stage-video-wrap:fullscreen .controls:focus-within,
+.stage-video-wrap:fullscreen .controls:has([aria-expanded="true"]),
+.stage-video-wrap:-webkit-full-screen.fs-hud-open .controls,
 .stage-video-wrap:-webkit-full-screen .controls:hover,
-.stage-video-wrap:-webkit-full-screen .controls:focus-within {
+.stage-video-wrap:-webkit-full-screen .controls:focus-within,
+.stage-video-wrap:-webkit-full-screen .controls:has([aria-expanded="true"]) {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.18s var(--ease), visibility 0s;
 }
 
 .video-standby {

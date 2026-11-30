@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, ExternalLink, Loader2, LogIn, Maximize2, Minimize2, Tv } from "lucide-react";
+import { Activity, ExternalLink, Loader2, LogIn, Maximize2, Minimize2, RotateCcw, Tv } from "lucide-react";
 import { pieceAt } from "../../lib/ai";
 import { api, type Episode } from "../../lib/api";
 import { useJobs } from "../../lib/jobs";
@@ -16,6 +16,7 @@ import {
   requestYtStreamUrl,
   resetSavedProgress,
   trackTime,
+  unmarkYtBlocked,
   wasYtBlocked,
   YT_IFRAME_TIMEOUT_MS,
   type YTPlayerInstance,
@@ -203,18 +204,22 @@ export function LocalVideoStage({
   ep,
   src,
   onFail,
+  onPlayReady,
   onFullscreen,
   isFullscreen,
 }: {
   ep: Episode;
   src: string;
   onFail?: (reason?: "error" | "timeout") => void;
+  onPlayReady?: () => void;
   onFullscreen?: () => void;
   isFullscreen?: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const onFailRef = useRef(onFail);
   onFailRef.current = onFail;
+  const onPlayReadyRef = useRef(onPlayReady);
+  onPlayReadyRef.current = onPlayReady;
   const rate = useStore((s) => s.prefs.playbackRate);
   const volume = useStore((s) => s.prefs.volume);
   const muted = useStore((s) => s.prefs.muted);
@@ -337,7 +342,10 @@ export function LocalVideoStage({
           }
         }}
         onWaiting={() => useStore.getState().set({ loadingSince: Date.now() })}
-        onPlaying={() => useStore.getState().set({ loadingSince: null })}
+        onPlaying={() => {
+          useStore.getState().set({ loadingSince: null });
+          onPlayReadyRef.current?.();
+        }}
         onPause={(e) => {
           useStore.getState().set({ playing: false, loadingSince: null });
           persistProgress(ep, e.currentTarget.currentTime);
@@ -399,9 +407,13 @@ export function YouTubeStage({
 
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
+  const [loadingHint, setLoadingHint] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [embedRetry, setEmbedRetry] = useState<{ key: string; n: number }>({ key: "", n: 0 });
   const errRef = useRef<string | null>(null);
   errRef.current = errMsg;
+  const embedKey = `${ep.id}|${ep.videoId ?? ""}`;
+  const embedAttempt = embedRetry.key === embedKey ? embedRetry.n : 0;
 
   const iframeLoadingSince = useStore((s) =>
     !fallbackUrl && !loadingStream && !errMsg && s.current?.id === ep.id ? s.loadingSince : null,
@@ -486,16 +498,19 @@ export function YouTubeStage({
     );
   };
 
+  const fetchDirectRef = useRef(fetchDirect);
+  fetchDirectRef.current = fetchDirect;
+
   useEffect(() => {
     const onLoginChanged = () => {
       if (errRef.current && /bot|人机|验证|sign in|cookies|登录 YouTube/i.test(errRef.current)) {
         autoHealedRef.current = false;
-        void fetchDirect(true);
+        void fetchDirectRef.current(true);
       }
     };
     window.addEventListener("poddesk:yt-login-changed", onLoginChanged);
     return () => window.removeEventListener("poddesk:yt-login-changed", onLoginChanged);
-  });
+  }, []);
 
   useEffect(() => {
     directAbortRef.current?.abort();
@@ -503,8 +518,10 @@ export function YouTubeStage({
     autoHealedRef.current = false;
     hungIframeRef.current = null;
     setFallbackUrl(null);
+    setLoadingHint(null);
     setErrMsg(null);
     if (wasYtBlocked(ep.videoId)) {
+      setLoadingHint("最近检测到嵌入受限，正在通过 yt-dlp 解析可播放直链（需走本机代理）...");
       void fetchDirect(false);
       return () => {
         directAbortRef.current?.abort();
@@ -531,6 +548,7 @@ export function YouTubeStage({
       }
       playerRef.current = null;
       if (handle) useStore.getState().withdrawPlayer(handle);
+      setLoadingHint("YouTube 嵌入超时，正在通过 yt-dlp 解析可播放直链（需走本机代理）...");
       notify(msg);
       void fetchDirect(false);
     };
@@ -639,6 +657,7 @@ export function YouTubeStage({
                 }
                 playerRef.current = null;
                 if (handle) useStore.getState().withdrawPlayer(handle);
+                setLoadingHint(`嵌入播放受限（错误码 ${ev.data}），正在通过 yt-dlp 解析可播放直链（需走本机代理）...`);
                 void fetchDirect(false);
               } else {
                 useStore.getState().clearPlaybackPending(ep.id);
@@ -672,7 +691,7 @@ export function YouTubeStage({
       playerRef.current = null;
       if (handle) useStore.getState().withdrawPlayer(handle);
     };
-  }, [ep.id, ep.videoId]);
+  }, [ep.id, ep.videoId, embedAttempt]);
 
   useEffect(() => {
     if (iframeLoadingSince == null) return;
@@ -703,6 +722,9 @@ export function YouTubeStage({
         ep={ep}
         src={fallbackUrl}
         onFail={(reason) => handleDirectFail(reason)}
+        onPlayReady={() => {
+          autoHealedRef.current = false;
+        }}
         onFullscreen={onFullscreen}
         isFullscreen={isFullscreen}
       />
@@ -716,7 +738,7 @@ export function YouTubeStage({
         {loadingStream ? (
           <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
             <p className="muted row-tight">
-              <Loader2 size={15} className="spin" /> 嵌入播放受限，正在通过 yt-dlp 解析可播放直链（需走本机代理）...
+              <Loader2 size={15} className="spin" /> {loadingHint || "正在通过 yt-dlp 解析可播放直链（需走本机代理）..."}
             </p>
             <button type="button" className="btn sm" onClick={cancelDirect}>
               取消
@@ -757,6 +779,21 @@ export function YouTubeStage({
                 }}
               >
                 <Tv size={14} /> 切换直链播放 (yt-dlp)
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  unmarkYtBlocked(ep.videoId);
+                  autoHealedRef.current = false;
+                  preserveResumeIntent();
+                  setEmbedRetry((cur) => ({
+                    key: embedKey,
+                    n: (cur.key === embedKey ? cur.n : 0) + 1,
+                  }));
+                }}
+              >
+                <RotateCcw size={13} /> 重试嵌入播放
               </button>
               {isBot && (
                 <button type="button" className="btn sm" onClick={() => openSettings("network")}>

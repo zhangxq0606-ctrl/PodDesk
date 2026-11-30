@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
+  Check,
   CheckCheck,
   CheckCircle2,
   Circle,
@@ -51,12 +52,18 @@ const EpisodeRow = memo(function EpisodeRow({
   useTouched,
   allowDelete,
   onDelete,
+  selectMode,
+  selected,
+  onToggleSelect,
 }: {
   ep: Episode;
   showShow: boolean;
   useTouched?: boolean;
   allowDelete?: boolean;
   onDelete?: (ep: Episode) => void;
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (ep: Episode, shiftKey: boolean) => void;
 }) {
   const openEpisode = useStore((s) => s.openEpisode);
   const toggleEpisodeCompleted = useStore((s) => s.toggleEpisodeCompleted);
@@ -71,14 +78,33 @@ const EpisodeRow = memo(function EpisodeRow({
 
   return (
     <div
-      className={`ep-item-row ${isPlaying ? "playing" : ""} ${done ? "played" : ""}`}
-      role="button"
+      className={`ep-item-row ${isPlaying ? "playing" : ""} ${done ? "played" : ""} ${selectMode ? "is-selecting" : ""} ${selectMode && selected ? "is-selected" : ""}`}
+      role={selectMode ? "checkbox" : "button"}
+      aria-checked={selectMode ? !!selected : undefined}
       tabIndex={0}
-      onClick={() => openEpisode(ep)}
+      onClick={(e) => {
+        if (selectMode && onToggleSelect) {
+          onToggleSelect(ep, e.shiftKey);
+        } else {
+          openEpisode(ep);
+        }
+      }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") openEpisode(ep);
+        if (e.key === "Enter" || (selectMode && e.key === " ")) {
+          e.preventDefault();
+          if (selectMode && onToggleSelect) {
+            onToggleSelect(ep, e.shiftKey);
+          } else {
+            openEpisode(ep);
+          }
+        }
       }}
     >
+      {selectMode && (
+        <span className={`ep-select-box ${selected ? "on" : ""}`} aria-hidden="true">
+          {selected && <Check size={13} strokeWidth={2.6} />}
+        </span>
+      )}
       <div className={`ep-thumb ${ep.videoId ? "is-video" : "square"}`}>
         {coverSrc && !ep.videoId && (
           <img className="thumb-bg" src={coverSrc} alt="" aria-hidden loading="lazy" referrerPolicy="no-referrer" />
@@ -149,34 +175,36 @@ const EpisodeRow = memo(function EpisodeRow({
         )}
       </div>
 
-      <div className="row-ops">
-        <button
-          type="button"
-          className={`icon-btn sm row-check-btn ${done ? "done" : ""}`}
-          title={checkLabel}
-          aria-label={checkLabel}
-          onClick={(e) => {
-            e.stopPropagation();
-            void toggleEpisodeCompleted(ep, !done);
-          }}
-        >
-          {done ? <CheckCircle2 size={15} /> : <Circle size={15} />}
-        </button>
-        {allowDelete && onDelete && (
+      {!selectMode && (
+        <div className="row-ops">
           <button
             type="button"
-            className="icon-btn sm row-del-btn"
-            title="删除这一集"
-            aria-label="删除这一集"
+            className={`icon-btn sm row-check-btn ${done ? "done" : ""}`}
+            title={checkLabel}
+            aria-label={checkLabel}
             onClick={(e) => {
               e.stopPropagation();
-              onDelete(ep);
+              void toggleEpisodeCompleted(ep, !done);
             }}
           >
-            <Trash2 size={14} />
+            {done ? <CheckCircle2 size={15} /> : <Circle size={15} />}
           </button>
-        )}
-      </div>
+          {allowDelete && onDelete && (
+            <button
+              type="button"
+              className="icon-btn sm row-del-btn"
+              title="删除这一集"
+              aria-label="删除这一集"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(ep);
+              }}
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });
@@ -213,12 +241,18 @@ function GroupedEpisodes({
   useTouched,
   allowDelete,
   onDelete,
+  selectMode,
+  selectedIds,
+  onToggleSelect,
 }: {
   episodes: Episode[];
   showShow: boolean;
   useTouched?: boolean;
   allowDelete?: boolean;
   onDelete?: (ep: Episode) => void;
+  selectMode?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (ep: Episode, shiftKey: boolean) => void;
 }) {
   const groups = useMemo(() => {
     const out: { label: string; items: Episode[] }[] = [];
@@ -243,6 +277,9 @@ function GroupedEpisodes({
               useTouched={useTouched}
               allowDelete={allowDelete}
               onDelete={onDelete}
+              selectMode={selectMode}
+              selected={selectMode ? !!selectedIds?.has(ep.id) : false}
+              onToggleSelect={onToggleSelect}
             />
           ))}
         </section>
@@ -355,6 +392,7 @@ export function HomeView() {
     setImportOpen,
     setSubscribeOpen,
     deleteEpisode,
+    deleteEpisodes,
   } = useStore(
     useShallow((s) => ({
       shows: s.shows,
@@ -366,14 +404,20 @@ export function HomeView() {
       setImportOpen: s.setImportOpen,
       setSubscribeOpen: s.setSubscribeOpen,
       deleteEpisode: s.deleteEpisode,
+      deleteEpisodes: s.deleteEpisodes,
     })),
   );
 
   const [homeTab, setHomeTab] = useState<"recent" | "updates">(readHomeTab);
   const [updateDays, setUpdateDays] = useState<7 | 30>(30);
   const [onlyUnwatched, setOnlyUnwatched] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+  const lastAnchorIdRef = useRef<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const hasContent = shows.length > 0 || recentEpisodes.length > 0;
+  const effectiveTab = shows.length > 0 ? homeTab : "recent";
 
   useEffect(() => {
     const st = useStore.getState();
@@ -388,6 +432,27 @@ export function HomeView() {
     if (y > 0) pageRef.current.scrollTop = y;
   }, [hasContent]);
 
+  useEffect(() => {
+    if (effectiveTab !== "recent" || recentEpisodes.length === 0) {
+      setSelectMode(false);
+      setSelectedIds([]);
+      lastAnchorIdRef.current = null;
+    }
+  }, [effectiveTab, recentEpisodes.length]);
+
+  useEffect(() => {
+    if (!selectMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectMode(false);
+        setSelectedIds([]);
+        lastAnchorIdRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode]);
+
   const switchTab = (next: "recent" | "updates") => {
     setHomeTab(next);
     try {
@@ -395,6 +460,88 @@ export function HomeView() {
     } catch {
       /* ignore */
     }
+  };
+
+  const recentIdSet = useMemo(() => new Set(recentEpisodes.map((e) => e.id)), [recentEpisodes]);
+  const selectedSet = useMemo(
+    () => new Set(selectedIds.filter((id) => recentIdSet.has(id))),
+    [selectedIds, recentIdSet],
+  );
+  const doneIds = useMemo(() => recentEpisodes.filter(isEpisodeDone).map((e) => e.id), [recentEpisodes]);
+  const allSelected = recentEpisodes.length > 0 && selectedSet.size === recentEpisodes.length;
+  const allDoneSelected = doneIds.length > 0 && doneIds.every((id) => selectedSet.has(id));
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds([]);
+    lastAnchorIdRef.current = null;
+  };
+
+  const toggleSelect = (ep: Episode, shiftKey: boolean) => {
+    const targetOn = !selectedSet.has(ep.id);
+    if (shiftKey && lastAnchorIdRef.current) {
+      const a = recentEpisodes.findIndex((x) => x.id === lastAnchorIdRef.current);
+      const b = recentEpisodes.findIndex((x) => x.id === ep.id);
+      if (a !== -1 && b !== -1) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        const next = new Set(selectedSet);
+        for (let i = lo; i <= hi; i += 1) {
+          if (targetOn) next.add(recentEpisodes[i].id);
+          else next.delete(recentEpisodes[i].id);
+        }
+        setSelectedIds(Array.from(next));
+        lastAnchorIdRef.current = ep.id;
+        return;
+      }
+    }
+    const next = new Set(selectedSet);
+    if (targetOn) next.add(ep.id);
+    else next.delete(ep.id);
+    setSelectedIds(Array.from(next));
+    lastAnchorIdRef.current = ep.id;
+  };
+
+  const toggleSelectAll = () => {
+    lastAnchorIdRef.current = null;
+    setSelectedIds(allSelected ? [] : recentEpisodes.map((e) => e.id));
+  };
+
+  const toggleSelectDone = () => {
+    lastAnchorIdRef.current = null;
+    const next = new Set(selectedSet);
+    if (allDoneSelected) {
+      for (const id of doneIds) next.delete(id);
+    } else {
+      for (const id of doneIds) next.add(id);
+    }
+    setSelectedIds(Array.from(next));
+  };
+
+  const handleBatchDelete = () => {
+    if (deletingBatch || selectedSet.size === 0) return;
+    const targets = recentEpisodes.filter((e) => selectedSet.has(e.id));
+    if (targets.length === 0) return;
+    const subCount = targets.filter((e) => e.showId !== "single").length;
+    const subNote = subCount > 0 ? `（含 ${subCount} 集订阅频道记录，刷新频道仍可恢复未看状态）` : "";
+    void ask({
+      title: `删除所选 ${targets.length} 条记录？`,
+      message: `会同时删除所选单集的本地字幕、翻译、问答记录与上传媒体文件${subNote}，操作不可恢复。`,
+      ok: `删除 (${targets.length})`,
+      danger: true,
+    }).then(async (yes) => {
+      if (!yes) return;
+      setDeletingBatch(true);
+      try {
+        const ids = targets.map((e) => e.id);
+        for (const id of ids) clearEpisodeJobs(id);
+        await deleteEpisodes(ids);
+        exitSelectMode();
+      } catch (err) {
+        useStore.getState().notify(err instanceof Error ? err.message : "批量删除失败", false);
+      } finally {
+        setDeletingBatch(false);
+      }
+    });
   };
 
   const handleDelete = (ep: Episode) => {
@@ -444,8 +591,6 @@ export function HomeView() {
       </div>
     );
   }
-
-  const effectiveTab = shows.length > 0 ? homeTab : "recent";
 
   return (
     <div className="page" ref={pageRef} onScroll={(e) => saveScroll("home", e.currentTarget.scrollTop)}>
@@ -505,9 +650,49 @@ export function HomeView() {
               <h1 className="home-title">最近与单集</h1>
             )}
             {effectiveTab === "recent" && recentEpisodes.length > 0 && (
-              <span className="home-count">{recentEpisodes.length} 集</span>
+              <span className="home-count">
+                {selectMode ? `已选 ${selectedSet.size} / ${recentEpisodes.length} 集` : `${recentEpisodes.length} 集`}
+              </span>
             )}
             <span className="spacer" />
+            {effectiveTab === "recent" && recentEpisodes.length > 0 && (
+              selectMode ? (
+                <div className="home-batch-bar">
+                  <button type="button" className="btn sm ghost" onClick={toggleSelectAll} disabled={deletingBatch}>
+                    {allSelected ? "取消全选" : "全选"}
+                  </button>
+                  {doneIds.length > 0 && (
+                    <button
+                      type="button"
+                      className={`chip sm ${allDoneSelected ? "on" : ""}`}
+                      onClick={toggleSelectDone}
+                      disabled={deletingBatch}
+                      title="一键勾选已看完或已听完的记录"
+                    >
+                      选已完成
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    onClick={handleBatchDelete}
+                    disabled={deletingBatch || selectedSet.size === 0}
+                  >
+                    {deletingBatch ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
+                    <span>删除所选 ({selectedSet.size})</span>
+                  </button>
+                  <button type="button" className="btn sm ghost" onClick={exitSelectMode} disabled={deletingBatch}>
+                    <X size={13} />
+                    <span>完成</span>
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="btn sm ghost" onClick={() => setSelectMode(true)}>
+                  <CheckCheck size={13} />
+                  <span>批量管理</span>
+                </button>
+              )
+            )}
             {effectiveTab === "updates" && (
               <div className="home-filters">
                 <div className="seg-control" role="tablist" aria-label="更新时间范围">
@@ -562,7 +747,16 @@ export function HomeView() {
           ) : recentEpisodes.length === 0 ? (
             <p className="muted small">点击上方订阅频道即可浏览单集，或切换「订阅更新」查看最新节目。</p>
           ) : (
-            <GroupedEpisodes episodes={recentEpisodes} showShow useTouched allowDelete onDelete={handleDelete} />
+            <GroupedEpisodes
+              episodes={recentEpisodes}
+              showShow
+              useTouched
+              allowDelete
+              onDelete={handleDelete}
+              selectMode={selectMode}
+              selectedIds={selectedSet}
+              onToggleSelect={toggleSelect}
+            />
           )}
         </section>
       </div>

@@ -111,6 +111,20 @@ pub async fn get_episode(State(state): State<Arc<AppState>>, AxumPath(id): AxumP
     Json(ep).into_response()
 }
 
+async fn remove_local_media_file(data_dir: &std::path::Path, audio_url: &str) -> Result<(), String> {
+    if let Some(file) = audio_url.strip_prefix("/api/media/") {
+        if !file.is_empty() && !file.contains('/') && !file.contains('\\') && !file.contains("..") {
+            let path = data_dir.join("media").join(file);
+            if let Err(e) = tokio::fs::remove_file(&path).await {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!("删除本地媒体失败：{e}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn remove_episode(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
     let audio_url = {
         let conn = state.db_lock();
@@ -120,17 +134,34 @@ pub async fn remove_episode(State(state): State<Arc<AppState>>, AxumPath(id): Ax
             Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     };
-    if let Some(file) = audio_url.strip_prefix("/api/media/") {
-        if !file.is_empty() && !file.contains('/') && !file.contains('\\') && !file.contains("..") {
-            let path = state.data_dir.join("media").join(file);
-            if let Err(e) = tokio::fs::remove_file(&path).await {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("删除本地媒体失败：{e}"));
-                }
-            }
-        }
+    if let Err(msg) = remove_local_media_file(&state.data_dir, &audio_url).await {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct BatchDeleteBody {
+    ids: Vec<String>,
+}
+
+pub async fn remove_episodes_batch(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<BatchDeleteBody>,
+) -> Response {
+    let (deleted, audio_urls) = {
+        let mut conn = state.db_lock();
+        match db::delete_episodes(&mut conn, &body.ids) {
+            Ok(res) => res,
+            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    for url in &audio_urls {
+        if let Err(msg) = remove_local_media_file(&state.data_dir, url).await {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+        }
+    }
+    Json(json!({ "ok": true, "deleted": deleted })).into_response()
 }
 
 #[derive(Deserialize)]

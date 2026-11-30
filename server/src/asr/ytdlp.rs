@@ -50,6 +50,8 @@ pub fn find_ytdlp(data: &Path) -> Option<PathBuf> {
 }
 
 const YTDLP_GITHUB: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+const YTDLP_RELEASES_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
+const YTDLP_RELEASES_ATOM: &str = "https://github.com/yt-dlp/yt-dlp/releases.atom";
 pub const YTDLP_GITHUB_SUMS: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
 
 fn ytdlp_asset() -> &'static str {
@@ -152,6 +154,86 @@ pub async fn ytdlp_version(bin: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+pub fn parse_ytdlp_atom_tag(xml: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let entry = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "entry")?;
+    if let Some(href) = entry
+        .children()
+        .find(|c| {
+            c.is_element()
+                && c.tag_name().name() == "link"
+                && c.attribute("rel").is_none_or(|r| r == "alternate")
+        })
+        .and_then(|c| c.attribute("href"))
+    {
+        if let Some(tag) = href.split("/releases/tag/").nth(1) {
+            let trimmed = tag.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    entry
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "title")
+        .and_then(|c| c.text())
+        .and_then(|t| t.split_whitespace().last())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn latest_ytdlp_tag() -> Result<String> {
+    let api_res = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        net::client()
+            .get(YTDLP_RELEASES_API)
+            .header("User-Agent", "podcast-desk")
+            .header("Accept", "application/vnd.github+json")
+            .send(),
+    )
+    .await;
+    if let Ok(Ok(res)) = api_res {
+        if res.status().is_success() {
+            if let Ok(v) = res.json::<serde_json::Value>().await {
+                let tag = v["tag_name"].as_str().unwrap_or_default().trim();
+                if !tag.is_empty() {
+                    return Ok(tag.to_string());
+                }
+            }
+        }
+    }
+
+    let mut last_err = anyhow!("GitHub 版本检查失败");
+    for url in net::github_release_urls(YTDLP_RELEASES_ATOM) {
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            net::client()
+                .get(&url)
+                .header("User-Agent", "podcast-desk")
+                .header("Accept", "application/atom+xml,application/xml,text/xml")
+                .send(),
+        )
+        .await;
+        match resp {
+            Ok(Ok(r)) if r.status().is_success() => {
+                if let Ok(xml) = r.text().await {
+                    if let Some(tag) = parse_ytdlp_atom_tag(&xml) {
+                        return Ok(tag);
+                    }
+                    last_err = anyhow!("未能从 yt-dlp 发布订阅中解析版本号");
+                }
+            }
+            Ok(Ok(r)) => last_err = anyhow!("GitHub HTTP {}", r.status().as_u16()),
+            Ok(Err(e)) => last_err = anyhow!("请求 yt-dlp 版本失败：{e}"),
+            Err(_) => last_err = anyhow!("GitHub 版本检查超时"),
+        }
+    }
+    Err(last_err)
+}
+
 pub async fn update_ytdlp(data: &Path, force: bool) -> Result<bool> {
     let own = data.join("bin").join(exe("yt-dlp"));
     let stamp = data.join("bin").join("yt-dlp.checked");
@@ -164,34 +246,19 @@ pub async fn update_ytdlp(data: &Path, force: bool) -> Result<bool> {
     {
         return Ok(false);
     }
-    if let Some(dir) = stamp.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&stamp, b"")?;
-    let res = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        net::client()
-            .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
-            .header("User-Agent", "podcast-desk")
-            .header("Accept", "application/vnd.github+json")
-            .send(),
-    )
-    .await
-    .map_err(|_| anyhow!("GitHub 版本检查超时"))??;
-    if !res.status().is_success() {
-        return Err(anyhow!("GitHub HTTP {}", res.status().as_u16()));
-    }
-    let latest = res.json::<serde_json::Value>().await?["tag_name"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    if latest.is_empty() {
-        return Ok(false);
-    }
+    let latest = latest_ytdlp_tag().await?;
+    let write_stamp = || {
+        if let Some(dir) = stamp.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&stamp, b"");
+    };
     if own.is_file() && ytdlp_version(&own).await.as_deref() == Some(latest.as_str()) {
+        write_stamp();
         return Ok(false);
     }
     install_ytdlp(data, &AtomicBool::new(false), |_, _| {}).await?;
+    write_stamp();
     Ok(true)
 }
 
@@ -225,7 +292,7 @@ where
 pub fn ytdlp_command(ytdlp: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(ytdlp);
     cmd.env("PATH", crate::agents::child_path());
-    if knows_js_runtimes(ytdlp) {
+    if knows_flag(ytdlp, "--js-runtimes") {
         cmd.args(["--js-runtimes", "deno", "--js-runtimes", "node", "--js-runtimes", "bun"]);
     }
     let proxy = net::effective_proxy();
@@ -243,14 +310,14 @@ pub fn ytdlp_command(ytdlp: &Path) -> tokio::process::Command {
 
 pub async fn warm_ytdlp(ytdlp: &Path) {
     let p = ytdlp.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || knows_js_runtimes(&p)).await;
+    let _ = tokio::task::spawn_blocking(move || help_text_of(&p)).await;
 }
 
-fn knows_js_runtimes(ytdlp: &Path) -> bool {
-    static SEEN: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>> =
+fn help_text_of(ytdlp: &Path) -> String {
+    static HELP_CACHE: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>> =
         once_cell::sync::Lazy::new(Default::default);
-    if let Some(v) = SEEN.lock().unwrap().get(ytdlp) {
-        return *v;
+    if let Some(text) = HELP_CACHE.lock().unwrap().get(ytdlp) {
+        return text.clone();
     }
     let mut c = std::process::Command::new(ytdlp);
     c.arg("--help");
@@ -259,17 +326,31 @@ fn knows_js_runtimes(ytdlp: &Path) -> bool {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x08000000);
     }
-    let ok = c
+    let text = c
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("--js-runtimes"))
-        .unwrap_or(false);
-    SEEN.lock().unwrap().insert(ytdlp.to_path_buf(), ok);
-    ok
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if !text.is_empty() {
+        HELP_CACHE.lock().unwrap().insert(ytdlp.to_path_buf(), text.clone());
+    }
+    text
+}
+
+fn knows_flag(ytdlp: &Path, flag: &str) -> bool {
+    help_text_of(ytdlp).contains(flag)
 }
 
 fn bot_check(msg: &str) -> bool {
     let m = msg.to_lowercase();
     (m.contains("confirm you") && m.contains("bot")) || m.contains("sign in to confirm")
+}
+
+fn is_format_or_challenge_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("没有可直接播放的格式")
+        || m.contains("n challenge")
+        || m.contains("requested format is not available")
+        || m.contains("only images are available")
 }
 
 struct TempCookieFile(PathBuf);
@@ -296,6 +377,57 @@ fn write_temp_cookie_file(jar: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+async fn run_with_login_cookies<T, F, Fut>(
+    data: &Path,
+    yt_login: Option<Arc<dyn crate::YtLoginBridge>>,
+    base_extra: &[String],
+    job: &F,
+) -> Result<T>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    if let Some(bridge) = &yt_login {
+        let b = bridge.clone();
+        if let Ok(Some(jar)) = tokio::task::spawn_blocking(move || b.export_cookie_jar()).await {
+            let tmp_cookie = TempCookieFile(write_temp_cookie_file(&jar)?);
+            let mut args = base_extra.to_vec();
+            args.push("--cookies".into());
+            args.push(tmp_cookie.0.to_string_lossy().into_owned());
+            let res = job(args).await;
+            drop(tmp_cookie);
+            return res.map_err(|e3| {
+                if bot_check(&e3.to_string()) {
+                    anyhow!("YouTube 仍然要求验证，请点击「登录 YouTube」重新确认账号登录，或在设置中导入 cookies.txt")
+                } else {
+                    e3
+                }
+            });
+        }
+    }
+    if has_cookies(data) {
+        let mut args = base_extra.to_vec();
+        args.push("--cookies".into());
+        args.push(cookies_path(data).to_string_lossy().into_owned());
+        return job(args).await.map_err(|e3| {
+            if bot_check(&e3.to_string()) {
+                anyhow!("YouTube 仍然要求验证，当前保存的 cookies.txt 可能已过期，请在设置中重新导出粘贴")
+            } else {
+                e3
+            }
+        });
+    }
+    if yt_login.is_some() {
+        Err(anyhow!(
+            "YouTube 触发了「确认不是机器人」校验。请点击「登录 YouTube」完成一次登录，或按需在设置中导入 cookies.txt 后重试"
+        ))
+    } else {
+        Err(anyhow!(
+            "YouTube 触发了「确认不是机器人」校验。请在「设置 › 网络与风控」按指引导出并导入 cookies.txt 后重试"
+        ))
+    }
+}
+
 pub async fn with_bot_fallback<T, F, Fut>(
     data: &Path,
     yt_login: Option<Arc<dyn crate::YtLoginBridge>>,
@@ -309,46 +441,7 @@ where
         Err(e) if bot_check(&e.to_string()) => {
             let alt = vec!["--extractor-args".to_string(), "youtube:player_client=tv,web_safari,mweb".to_string()];
             match job(alt).await {
-                Err(e2) if bot_check(&e2.to_string()) => {
-                    if let Some(bridge) = &yt_login {
-                        let b = bridge.clone();
-                        if let Ok(Some(jar)) = tokio::task::spawn_blocking(move || b.export_cookie_jar()).await {
-                            let tmp_cookie = TempCookieFile(write_temp_cookie_file(&jar)?);
-                            let cookie_args = vec![
-                                "--cookies".into(),
-                                tmp_cookie.0.to_string_lossy().into_owned(),
-                            ];
-                            let res = job(cookie_args).await;
-                            drop(tmp_cookie);
-                            return res.map_err(|e3| {
-                                if bot_check(&e3.to_string()) {
-                                    anyhow!("YouTube 仍然要求验证，请点击「登录 YouTube」重新确认账号登录，或在设置中导入 cookies.txt")
-                                } else {
-                                    e3
-                                }
-                            });
-                        }
-                    }
-                    if has_cookies(data) {
-                        let cookie_args = vec!["--cookies".into(), cookies_path(data).to_string_lossy().into_owned()];
-                        return job(cookie_args).await.map_err(|e3| {
-                            if bot_check(&e3.to_string()) {
-                                anyhow!("YouTube 仍然要求验证，当前保存的 cookies.txt 可能已过期，请在设置中重新导出粘贴")
-                            } else {
-                                e3
-                            }
-                        });
-                    }
-                    if yt_login.is_some() {
-                        Err(anyhow!(
-                            "YouTube 触发了「确认不是机器人」校验。请点击「登录 YouTube」完成一次登录，或按需在设置中导入 cookies.txt 后重试"
-                        ))
-                    } else {
-                        Err(anyhow!(
-                            "YouTube 触发了「确认不是机器人」校验。请在「设置 › 网络与风控」按指引导出并导入 cookies.txt 后重试"
-                        ))
-                    }
-                }
+                Err(e2) if bot_check(&e2.to_string()) => run_with_login_cookies(data, yt_login, &[], &job).await,
                 other => other,
             }
         }
@@ -446,7 +539,38 @@ pub async fn youtube_stream_url(
     } else if let Some(hit) = streams::get(&key) {
         return Ok(hit);
     }
-    let info = with_bot_fallback(data, yt_login, |extra| async move { stream_once(ytdlp, video_id, &extra).await }).await?;
+    let job = |extra: Vec<String>| async move { stream_once(ytdlp, video_id, &extra).await };
+    let info = match with_bot_fallback(data, yt_login.clone(), job).await {
+        Ok(v) => v,
+        Err(first_err) if is_format_or_challenge_error(&first_err.to_string()) => {
+            let mut candidates: Vec<Vec<String>> = vec![vec![
+                "--extractor-args".to_string(),
+                "youtube:player_client=android,tv,web_safari".to_string(),
+            ]];
+            if knows_flag(ytdlp, "--remote-components") {
+                candidates.push(vec!["--remote-components".to_string(), "ejs:github".to_string()]);
+            }
+            let mut resolved: Option<StreamInfo> = None;
+            let mut last_err = first_err;
+            for args in candidates {
+                let attempt = match job(args.clone()).await {
+                    Err(e) if bot_check(&e.to_string()) => {
+                        run_with_login_cookies(data, yt_login.clone(), &args, &job).await
+                    }
+                    other => other,
+                };
+                match attempt {
+                    Ok(v) => {
+                        resolved = Some(v);
+                        break;
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            resolved.ok_or(last_err)?
+        }
+        Err(e) => return Err(e),
+    };
     streams::put(&key, &info.url, info.duration);
     Ok(info)
 }
@@ -607,6 +731,20 @@ pub mod streams {
     }
 }
 
+fn pick_playable_stream_url(info: &serde_json::Value) -> Option<String> {
+    let formats = info["formats"].as_array()?;
+    formats
+        .iter()
+        .rev()
+        .filter(|f| {
+            f["vcodec"].as_str().is_some_and(|v| v != "none")
+                && f["acodec"].as_str().is_some_and(|a| a != "none")
+                && f["protocol"].as_str() == Some("https")
+        })
+        .max_by_key(|f| (f["ext"].as_str() == Some("mp4"), f["height"].as_i64().unwrap_or(0)))
+        .and_then(|f| f["url"].as_str().map(str::to_string))
+}
+
 async fn stream_once(ytdlp: &Path, video_id: &str, extra: &[String]) -> Result<StreamInfo> {
     warm_ytdlp(ytdlp).await;
     let mut cmd = ytdlp_command(ytdlp);
@@ -623,18 +761,7 @@ async fn stream_once(ytdlp: &Path, video_id: &str, extra: &[String]) -> Result<S
         )
     })?;
     let duration = info["duration"].as_f64().filter(|&d| d.is_finite() && d > 0.0);
-    let formats = info["formats"].as_array().cloned().unwrap_or_default();
-    let url = formats
-        .iter()
-        .rev()
-        .filter(|f| {
-            f["vcodec"].as_str().is_some_and(|v| v != "none")
-                && f["acodec"].as_str().is_some_and(|a| a != "none")
-                && f["protocol"].as_str() == Some("https")
-        })
-        .max_by_key(|f| (f["ext"].as_str() == Some("mp4"), f["height"].as_i64().unwrap_or(0)))
-        .and_then(|f| f["url"].as_str().map(str::to_string))
-        .ok_or_else(|| anyhow!("这个视频没有可直接播放的格式"))?;
+    let url = pick_playable_stream_url(&info).ok_or_else(|| anyhow!("这个视频没有可直接播放的格式"))?;
     Ok(StreamInfo { url, duration })
 }
 
@@ -660,5 +787,34 @@ mod cookies_tests {
         let guard = TempCookieFile(path.clone());
         drop(guard);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn parses_ytdlp_atom_release_tag() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23"/>
+    <title>yt-dlp 2026.11.23</title>
+  </entry>
+</feed>"#;
+        assert_eq!(parse_ytdlp_atom_tag(xml).as_deref(), Some("2026.11.23"));
+    }
+
+    #[test]
+    fn picks_best_muxed_https_stream_and_recognizes_challenge_errors() {
+        let info = serde_json::json!({
+            "formats": [
+                {"format_id": "137", "ext": "mp4", "protocol": "https", "vcodec": "avc1", "acodec": "none", "height": 1080, "url": "https://v.only"},
+                {"format_id": "22", "ext": "mp4", "protocol": "https", "vcodec": "avc1", "acodec": "mp4a", "height": 720, "url": "https://muxed.720"},
+                {"format_id": "18", "ext": "mp4", "protocol": "https", "vcodec": "avc1", "acodec": "mp4a", "height": 360, "url": "https://muxed.360"}
+            ]
+        });
+        assert_eq!(pick_playable_stream_url(&info).as_deref(), Some("https://muxed.720"));
+        let empty = serde_json::json!({"formats": [{"format_id": "137", "ext": "mp4", "protocol": "https", "vcodec": "avc1", "acodec": "none", "url": "https://v.only"}]});
+        assert_eq!(pick_playable_stream_url(&empty), None);
+        assert!(is_format_or_challenge_error("这个视频没有可直接播放的格式"));
+        assert!(is_format_or_challenge_error("WARNING: n challenge solving failed"));
+        assert!(!is_format_or_challenge_error("已取消"));
     }
 }

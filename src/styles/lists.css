@@ -301,6 +301,32 @@
   background: var(--hover-fill);
 }
 
+.ep-item-row.is-selecting {
+  user-select: none;
+}
+
+.ep-item-row.is-selected {
+  background: var(--hover-fill);
+}
+
+.ep-select-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-card);
+  color: var(--on-ink);
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition: background 0.12s var(--ease), border-color 0.12s var(--ease), transform 0.1s var(--ease);
+}
+
+.ep-select-box.on {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
 .ep-item-row.playing .ep-title2 {
   color: var(--accent-text);
 }
@@ -716,6 +742,13 @@
 }
 
 .home-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.home-batch-bar {
   display: flex;
   align-items: center;
   gap: 6px;

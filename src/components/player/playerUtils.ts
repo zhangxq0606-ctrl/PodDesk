@@ -15,7 +15,7 @@ export function isVideoMediaUrl(url?: string | null): boolean {
 }
 
 const BLOCKED_KEY = "podcast-desk-yt-blocked";
-export const YT_BLOCKED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const YT_BLOCKED_TTL_MS = 12 * 60 * 60 * 1000;
 export const YT_IFRAME_TIMEOUT_MS = 14_000;
 export const MEDIA_STALL_TIMEOUT_MS = 14_000;
 

@@ -201,17 +201,60 @@ pub fn get_episode(conn: &Connection, id: &str) -> Result<Option<Episode>> {
 }
 
 pub fn delete_episode(conn: &Connection, id: &str) -> Result<Option<String>> {
-    let audio_url: Option<Option<String>> = conn
-        .query_row("SELECT audio_url FROM episodes WHERE id=?1", [id], |r| r.get(0))
-        .optional()?;
-    let Some(audio) = audio_url else {
+    let (deleted, urls) = delete_episode_rows(conn, &[id.to_string()])?;
+    if deleted == 0 {
         return Ok(None);
-    };
-    conn.execute("DELETE FROM transcripts WHERE episode_id=?1", [id])?;
-    conn.execute("DELETE FROM blobs WHERE episode_id=?1", [id])?;
-    conn.execute("DELETE FROM listens WHERE episode_id=?1", [id])?;
-    conn.execute("DELETE FROM episodes WHERE id=?1", [id])?;
-    Ok(Some(audio.unwrap_or_default()))
+    }
+    Ok(Some(urls.into_iter().next().unwrap_or_default()))
+}
+
+pub fn delete_episodes(conn: &mut Connection, ids: &[String]) -> Result<(usize, Vec<String>)> {
+    let mut unique = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    if unique.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let tx = conn.transaction()?;
+    let mut total_deleted = 0usize;
+    let mut audio_urls = Vec::new();
+    for chunk in unique.chunks(200) {
+        let (deleted, urls) = delete_episode_rows(&tx, chunk)?;
+        total_deleted += deleted;
+        audio_urls.extend(urls);
+    }
+    tx.commit()?;
+    Ok((total_deleted, audio_urls))
+}
+
+fn delete_episode_rows(conn: &Connection, ids: &[String]) -> Result<(usize, Vec<String>)> {
+    if ids.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let placeholders = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+    let params = rusqlite::params_from_iter(ids.iter());
+    let mut st = conn.prepare(&format!("SELECT audio_url FROM episodes WHERE id IN ({placeholders})"))?;
+    let urls = st
+        .query_map(params.clone(), |r| r.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(st);
+    for table in ["transcripts", "blobs", "listens"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE episode_id IN ({placeholders})"),
+            params.clone(),
+        )?;
+    }
+    let deleted = conn.execute(
+        &format!("DELETE FROM episodes WHERE id IN ({placeholders})"),
+        params,
+    )?;
+    let audio_urls = urls.into_iter().flatten().filter(|u| !u.is_empty()).collect();
+    Ok((deleted, audio_urls))
 }
 
 #[allow(dead_code)]
@@ -496,6 +539,46 @@ mod tests {
             assert!(get_episode(&conn, "ep-del").unwrap().is_none());
             assert!(get_transcript(&conn, "ep-del").unwrap().is_none());
             assert!(get_blob(&conn, "ep-del", "chat").unwrap().is_none());
+
+            let ep1 = Episode {
+                id: "ep-b1".into(),
+                show_id: "single".into(),
+                guid: "guid-b1".into(),
+                title: "Batch 1".into(),
+                audio_url: Some("/api/media/ep-b1.mp3".into()),
+                ..Default::default()
+            };
+            let ep2 = Episode {
+                id: "ep-b2".into(),
+                show_id: "single".into(),
+                guid: "guid-b2".into(),
+                title: "Batch 2".into(),
+                ..Default::default()
+            };
+            upsert_episodes(&mut conn, &[ep1, ep2]).unwrap();
+            save_transcript(
+                &conn,
+                &Transcript {
+                    episode_id: "ep-b1".into(),
+                    source: "import".into(),
+                    language: "zh".into(),
+                    segments: vec![Segment { start: 0.0, end: 1.0, text: "hi".into() }],
+                },
+            )
+            .unwrap();
+            set_blob(&conn, "ep-b2", "chat", "[]").unwrap();
+
+            let (deleted, urls) = delete_episodes(
+                &mut conn,
+                &["ep-b1".into(), "ep-b1".into(), "ep-b2".into(), "missing".into()],
+            )
+            .unwrap();
+            assert_eq!(deleted, 2);
+            assert_eq!(urls, vec!["/api/media/ep-b1.mp3".to_string()]);
+            assert!(get_episode(&conn, "ep-b1").unwrap().is_none());
+            assert!(get_episode(&conn, "ep-b2").unwrap().is_none());
+            assert!(get_transcript(&conn, "ep-b1").unwrap().is_none());
+            assert!(get_blob(&conn, "ep-b2", "chat").unwrap().is_none());
         }
 
         let _ = std::fs::remove_file(&path);

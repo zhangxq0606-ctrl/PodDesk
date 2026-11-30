@@ -182,8 +182,10 @@ export function EpisodeView({ id }: { id: string }) {
   const [preferAudio, setPreferAudio] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsHudOpen, setFsHudOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement>(null);
   const videoWrapRef = useRef<HTMLDivElement>(null);
+  const fsHideTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     setNotesOpen(false);
@@ -191,8 +193,17 @@ export function EpisodeView({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    const clearFsHide = () => {
+      window.clearTimeout(fsHideTimerRef.current);
+      fsHideTimerRef.current = undefined;
+    };
     const onFs = () => {
-      setIsFullscreen(!!document.fullscreenElement && document.fullscreenElement === videoWrapRef.current);
+      const active = !!document.fullscreenElement && document.fullscreenElement === videoWrapRef.current;
+      setIsFullscreen(active);
+      if (!active) {
+        clearFsHide();
+        setFsHudOpen(false);
+      }
     };
     const onToggle = () => {
       const wrap = videoWrapRef.current;
@@ -206,6 +217,7 @@ export function EpisodeView({ id }: { id: string }) {
     document.addEventListener("fullscreenchange", onFs);
     window.addEventListener("poddesk:toggle-fullscreen", onToggle);
     return () => {
+      clearFsHide();
       document.removeEventListener("fullscreenchange", onFs);
       window.removeEventListener("poddesk:toggle-fullscreen", onToggle);
     };
@@ -464,7 +476,34 @@ export function EpisodeView({ id }: { id: string }) {
 
             <div className={`stage-body ${hasMedia ? "" : "is-text"}`}>
               {showVideo ? (
-                <div className="stage-video-wrap" ref={videoWrapRef}>
+                <div
+                  className={`stage-video-wrap ${isFullscreen && fsHudOpen ? "fs-hud-open" : ""}`}
+                  ref={videoWrapRef}
+                  onMouseMove={(e) => {
+                    if (!isFullscreen) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const zoneHalfW = Math.min(840, Math.max(280, rect.width - 32)) / 2;
+                    const inBottomZone =
+                      rect.bottom - e.clientY <= 104 &&
+                      Math.abs(e.clientX - (rect.left + rect.width / 2)) <= zoneHalfW;
+                    const inControls = e.target instanceof Element && !!e.target.closest(".controls");
+                    if (inBottomZone || inControls) {
+                      window.clearTimeout(fsHideTimerRef.current);
+                      fsHideTimerRef.current = undefined;
+                      if (!fsHudOpen) setFsHudOpen(true);
+                    } else if (fsHudOpen && fsHideTimerRef.current === undefined) {
+                      fsHideTimerRef.current = window.setTimeout(() => {
+                        fsHideTimerRef.current = undefined;
+                        setFsHudOpen(false);
+                      }, 200);
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    window.clearTimeout(fsHideTimerRef.current);
+                    fsHideTimerRef.current = undefined;
+                    if (fsHudOpen) setFsHudOpen(false);
+                  }}
+                >
                   <MediaStage
                     ep={stageEp}
                     isFullscreen={isFullscreen}

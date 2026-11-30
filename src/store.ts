@@ -245,6 +245,7 @@ interface AppStore {
   markShowAllCompleted: (id: string, isVideo?: boolean) => Promise<void>;
   deleteShow: (id: string) => Promise<void>;
   deleteEpisode: (id: string) => Promise<void>;
+  deleteEpisodes: (ids: string[]) => Promise<number>;
   toggleEpisodeCompleted: (ep: Episode, next?: boolean) => Promise<void>;
   touchEpisodeLocal: (ep: Episode) => void;
   syncEpisodeDurationLocal: (id: string, duration: number) => void;
@@ -274,6 +275,36 @@ function sameView(a: View, b: View): boolean {
   if (a.kind === "show" && b.kind === "show") return a.id === b.id;
   if (a.kind === "episode" && b.kind === "episode") return a.id === b.id;
   return true;
+}
+
+function pruneEpisodesLocal(s: AppStore, idSet: Set<string>): Partial<AppStore> {
+  const nextCache = { ...s.episodeCache };
+  for (const id of idSet) delete nextCache[id];
+  const nextShowEps: Record<string, Episode[]> = {};
+  for (const [k, list] of Object.entries(s.showEpisodes)) {
+    nextShowEps[k] = list.filter((e) => !idSet.has(e.id));
+  }
+  const isCur = !!(s.current && idSet.has(s.current.id));
+  const inEp = s.view.kind === "episode" && idSet.has(s.view.id);
+  return {
+    recentEpisodes: s.recentEpisodes.filter((e) => !idSet.has(e.id)),
+    latestEpisodes: s.latestEpisodes.filter((e) => !idSet.has(e.id)),
+    episodeCache: nextCache,
+    showEpisodes: nextShowEps,
+    ...(isCur
+      ? {
+          current: null,
+          playing: false,
+          player: null,
+          time: 0,
+          length: 0,
+          loadingSince: null,
+          playWhenReady: null,
+          seekWhenReady: null,
+        }
+      : {}),
+    ...(inEp ? { view: { kind: "home" as const } } : {}),
+  };
 }
 
 function mergeAgents(
@@ -758,37 +789,20 @@ export const useStore = create<AppStore>((set, get) => ({
 
   deleteEpisode: async (id) => {
     await api.removeEpisode(id);
-    set((s) => {
-      const nextCache = { ...s.episodeCache };
-      delete nextCache[id];
-      const nextShowEps: Record<string, Episode[]> = {};
-      for (const [k, list] of Object.entries(s.showEpisodes)) {
-        nextShowEps[k] = list.filter((e) => e.id !== id);
-      }
-      const isCur = s.current?.id === id;
-      const inEp = s.view.kind === "episode" && s.view.id === id;
-      return {
-        recentEpisodes: s.recentEpisodes.filter((e) => e.id !== id),
-        latestEpisodes: s.latestEpisodes.filter((e) => e.id !== id),
-        episodeCache: nextCache,
-        showEpisodes: nextShowEps,
-        ...(isCur
-          ? {
-              current: null,
-              playing: false,
-              player: null,
-              time: 0,
-              length: 0,
-              loadingSince: null,
-              playWhenReady: null,
-              seekWhenReady: null,
-            }
-          : {}),
-        ...(inEp ? { view: { kind: "home" as const } } : {}),
-      };
-    });
+    set((s) => pruneEpisodesLocal(s, new Set([id])));
     await get().refreshLibrary();
     get().notify("已删除该单集及关联本地数据");
+  },
+
+  deleteEpisodes: async (ids) => {
+    const unique = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+    if (unique.length === 0) return 0;
+    const res = await api.removeEpisodes(unique);
+    set((s) => pruneEpisodesLocal(s, new Set(unique)));
+    await get().refreshLibrary();
+    const count = res.deleted || unique.length;
+    get().notify(`已删除 ${count} 条记录及关联本地数据`);
+    return count;
   },
 
   toggleEpisodeCompleted: async (ep, next) => {

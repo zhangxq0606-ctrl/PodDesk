@@ -123,6 +123,7 @@ pub fn router(state: Arc<AppState>, dist_dir: Option<PathBuf>) -> Router {
         .route("/api/subscriptions", post(shows::add_subscription))
         .route("/api/episodes", get(episodes::list_episodes))
         .route("/api/episodes/recent", get(episodes::recent_episodes))
+        .route("/api/episodes/batch-delete", post(episodes::remove_episodes_batch))
         .route("/api/episodes/import-text", post(episodes::import_text))
         .merge(media_upload)
         .route("/api/episodes/{id}", get(episodes::get_episode).delete(episodes::remove_episode))

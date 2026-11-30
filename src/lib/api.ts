@@ -343,6 +343,12 @@ export const api = {
   getEpisode: (id: string) => requestJson<Episode>(`/api/episodes/${encodeURIComponent(id)}`),
   removeEpisode: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/episodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  removeEpisodes: (ids: string[]) =>
+    requestJson<{ ok: boolean; deleted: number }>("/api/episodes/batch-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
   setProgress: (id: string, seconds: number) =>
     requestJson<{ ok: boolean; completed?: boolean }>(`/api/episodes/${encodeURIComponent(id)}/progress`, {
       method: "POST",

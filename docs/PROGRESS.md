@@ -8,7 +8,7 @@ last_verified: 2026-11-27
 
 # 当前里程碑
 
-`v0.3.0` 已公开为 GitHub Pre-release（`2026-11-26 15:08 UTC`），含 `PodDesk_0.3.0_x64-setup.exe`（6,590,844 B）、`PodDesk_0.3.0_aarch64.dmg`（8,912,499 B）与 `SHA256SUMS.txt`，待双端真机抽检；标签指向 `de8f7cf`，`main` 上两条后续小修（`f4fe7d4`、`21c056f`）将在下一次构建带入；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。上一版 `v0.2.4` 已完成双端真机验收。
+`v0.3.1` 已完成全仓升版与本地校验，准备打标签触发双端发版流水线；上一版 `v0.3.0` 已公开为 GitHub Pre-release（`2026-11-26 15:08 UTC`），`v0.2.4` 已完成双端真机验收；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 # 已验证能力
 
@@ -45,6 +45,11 @@ last_verified: 2026-11-27
 
 # 最近完成
 
+- **2026-11-30（`v0.3.1`：播放器弹层/全屏热区、首页批量清理与 YouTube 直链回退）**：
+  - 播放界面优化：移除非全屏 `.video-deck` 裁剪并把底部圆角裁剪下放至 `.overview-card`，解决字幕/音量/倍速浮层被遮挡（[player.css](../src/styles/player.css)）；全屏播控条及右下角全屏钮改为默认完全隐藏，鼠标移入底部居中热区或聚焦/操作弹层时才淡入显示（[PlayerPanel.tsx](../src/components/PlayerPanel.tsx)、[player.css](../src/styles/player.css)）。
+  - 首页批量删除：新增 `POST /api/episodes/batch-delete` 单事务接口与本地媒体清理（[db.rs](../server/src/db.rs)、[episodes.rs](../server/src/routes/episodes.rs)、[mod.rs](../server/src/routes/mod.rs)），前端在「最近与单集」新增「批量管理」模式，支持全选、一键选已完成、`Shift` 区间连选与二次确认批量清理（[Lists.tsx](../src/components/Lists.tsx)、[store.ts](../src/store.ts)、[api.ts](../src/lib/api.ts)、[lists.css](../src/styles/lists.css)），并同步更新 [ARCHITECTURE.md](ARCHITECTURE.md)。
+  - YouTube 直链兜底：为 [ytdlp.rs](../server/src/asr/ytdlp.rs) 补充格式缺失/JS 挑战失败时的 `android,tv,web_safari` 多客户端与 `--remote-components ejs:github` 自动回退、自更新 `releases.atom` 限流回退及成功后再写冷却时间戳；前端将嵌入黑名单缩至 12 小时并在报错卡补充「重试嵌入播放」（[playerUtils.ts](../src/components/player/playerUtils.ts)、[VideoStage.tsx](../src/components/player/VideoStage.tsx)）。
+  - 校验状态：`npm run typecheck`、`npm run test`（10 文件 43 用例）、`npm run build`（Vite 6）与 `cargo test --manifest-path server/Cargo.toml`（78 passed, 1 ignored）全部通过；图形界面实操及桌面真机播放待船长预览验收。
 - **2026-11-26（`v0.3.0` 合入、统一升版与双端出包）**：`feat/bilibili` 经 PR #4 压缩合入 `main`（`b0ccfc3`）后统一升版至 `0.3.0`，补齐 [CHANGELOG.md](../CHANGELOG.md) 与设置页版本回退、官网静态下载链接及安装包体积说明；本地 `npm run version:check -- --tag v0.3.0`、`npm run typecheck`、`npm run test`（Vitest 10 文件 43 用例）、`npm run build`、`cargo test --manifest-path server/Cargo.toml`（76 passed, 1 ignored）与 `cargo test --manifest-path desktop/Cargo.toml`（2 passed）全部通过；`v0.3.0` 标签触发 `release.yml` 三端并行打包成功，已公开为 Pre-release（`.exe` 6.29 MB / `.dmg` 8.5 MB），待双端真机抽检。
 - **2026-11-26（`feat/bilibili` 分支：B站单集与扫码取稿、音视频直链及 Spotify 查源）**：
   - 后端多源与流代理：新增 [bilibili.rs](../server/src/bilibili.rs) 支持长链/`b23.tv` 短链/`?p=N` 分集解析、直连优先代理兜底策略、WBI 签名拉取官方及 B站 AI 字幕、按 `upos-*` 官方节点优先排序 CDN、音频流下载走现有 ASR 与本地 Range 防盗链流代理（`/api/episodes/{id}/bili-stream`，[episodes.rs](../server/src/routes/episodes.rs)）；在 [transcript.rs](../server/src/transcript.rs) 为无标点中文长句补充按字数节奏切分；同步在 [feeds.rs](../server/src/feeds.rs) 与 [shows.rs](../server/src/routes/shows.rs) 接入在线音视频直链单集与 Spotify 播客反查公开 RSS。
