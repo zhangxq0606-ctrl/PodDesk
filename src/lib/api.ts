@@ -497,6 +497,50 @@ export const api = {
   logoutBilibili: () => requestJson<{ ok: boolean; signedIn: boolean }>("/api/bilibili/auth/logout", { method: "POST" }),
   checkUpdate: (force = false) =>
     requestJson<UpdateInfo>(`/api/app/update${force ? "?force=1" : ""}`),
+  downloadUpdate: async (opts: {
+    requestId: string;
+    tagName?: string;
+    signal?: AbortSignal;
+    onProgress: (p: { stage: string; pct?: number; received?: number; total?: number }) => void;
+  }): Promise<{ fileName: string; size: number; path: string }> => {
+    let result: { fileName: string; size: number; path: string } | null = null;
+    await consumeSse<{
+      type?: string;
+      stage?: string;
+      pct?: number;
+      received?: number;
+      total?: number;
+      fileName?: string;
+      size?: number;
+      path?: string;
+      message?: string;
+    }>({
+      url: "/api/app/update/download",
+      requestId: opts.requestId,
+      signal: opts.signal,
+      body: { requestId: opts.requestId, tagName: opts.tagName },
+      onEvent: (ev) => {
+        if (ev.type === "progress") {
+          opts.onProgress({
+            stage: ev.stage ?? "下载中...",
+            pct: ev.pct,
+            received: ev.received,
+            total: ev.total,
+          });
+        } else if (ev.type === "done" && ev.fileName) {
+          result = { fileName: ev.fileName, size: ev.size ?? 0, path: ev.path ?? "" };
+        }
+      },
+    });
+    if (!result) throw new Error("未收到安装包下载结果");
+    return result;
+  },
+  installUpdate: (fileName: string) =>
+    requestJson<{ ok: boolean; willQuit: boolean }>("/api/app/update/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName }),
+    }),
 
   quitApp: () => requestJson<{ ok: boolean }>("/api/app/quit", { method: "POST" }),
 

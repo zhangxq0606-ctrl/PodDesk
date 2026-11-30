@@ -342,6 +342,42 @@
   margin-top: 4px;
 }
 
+.update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+}
+
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.update-ready-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--line));
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface-card));
+  color: var(--ok);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.update-ready-box code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
 /* ---- subscribe modal ---- */
 .modal.subscribe-modal {
   width: min(560px, 100%);

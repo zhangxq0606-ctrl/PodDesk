@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../../store";
 import { isVideoMediaUrl, MEDIA_STALL_TIMEOUT_MS, perceptualVolumeGain, persistProgress, resetSavedProgress, trackTime } from "./playerUtils";
 
@@ -9,9 +9,35 @@ export function AudioEngine() {
   const volume = useStore((s) => s.prefs.volume);
   const muted = useStore((s) => s.prefs.muted);
   const ref = useRef<HTMLAudioElement>(null);
+  const retryStateRef = useRef<{ id: string; retried: boolean; proxied: boolean }>({
+    id: "",
+    retried: false,
+    proxied: false,
+  });
+  const retryTimerRef = useRef<number | undefined>(undefined);
+  const carryAtRef = useRef<number | null>(null);
+  const resumeAfterLoadRef = useRef(false);
+  const [proxySrc, setProxySrc] = useState<{ id: string; url: string } | null>(null);
 
   const audio = current && !current.videoId && !isVideoMediaUrl(current.audioUrl) ? current : null;
   const loadingSince = useStore((s) => (audio && s.current?.id === audio.id ? s.loadingSince : null));
+  const activeSrc = audio?.audioUrl
+    ? proxySrc?.id === audio.id
+      ? proxySrc.url
+      : audio.audioUrl
+    : undefined;
+
+  useEffect(() => {
+    window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = undefined;
+    carryAtRef.current = null;
+    resumeAfterLoadRef.current = false;
+    retryStateRef.current = { id: audio?.id ?? "", retried: false, proxied: false };
+    setProxySrc((cur) => (cur && cur.id !== audio?.id ? null : cur));
+    return () => {
+      window.clearTimeout(retryTimerRef.current);
+    };
+  }, [audio?.id]);
 
   useEffect(() => {
     const el = ref.current;
@@ -26,6 +52,7 @@ export function AudioEngine() {
           s.set({ time: t, loadingSince: el.readyState < 3 ? Date.now() : null });
         }
         el.currentTime = t;
+        if (el.error) el.load();
         void el.play().catch(() => {
           if (ref.current === el && useStore.getState().current?.id === audio.id) {
             useStore.getState().clearPlaybackPending(audio.id);
@@ -37,6 +64,7 @@ export function AudioEngine() {
           if (el.readyState < 3 && useStore.getState().current?.id === audio.id) {
             useStore.getState().set({ loadingSince: Date.now() });
           }
+          if (el.error) el.load();
           void el.play().catch(() => {
             if (ref.current === el && useStore.getState().current?.id === audio.id) {
               useStore.getState().clearPlaybackPending(audio.id);
@@ -50,6 +78,7 @@ export function AudioEngine() {
         if (el.readyState < 3 && useStore.getState().current?.id === audio.id) {
           useStore.getState().set({ loadingSince: Date.now() });
         }
+        if (el.error) el.load();
         void el.play().catch(() => {
           if (ref.current === el && useStore.getState().current?.id === audio.id) {
             useStore.getState().clearPlaybackPending(audio.id);
@@ -97,22 +126,32 @@ export function AudioEngine() {
     ref.current.muted = muted;
   }, [volume, muted, audio?.id]);
 
-  if (!audio || !audio.audioUrl) return null;
+  if (!audio || !activeSrc) return null;
 
   return (
     <audio
       ref={ref}
-      src={audio.audioUrl}
+      src={activeSrc}
       preload="auto"
       onLoadedMetadata={(e) => {
         const el = e.currentTarget;
+        retryStateRef.current.retried = false;
         el.playbackRate = useStore.getState().prefs.playbackRate;
         const s = useStore.getState();
-        const startAt = s.current?.id === audio.id ? s.time : audio.progress;
+        const startAt = carryAtRef.current ?? (s.current?.id === audio.id ? s.time : audio.progress);
+        carryAtRef.current = null;
         if (startAt > 3 && (!el.duration || startAt < el.duration - 5)) {
           el.currentTime = startAt;
         }
         trackTime(audio, el.currentTime, el.duration);
+        if (resumeAfterLoadRef.current) {
+          resumeAfterLoadRef.current = false;
+          void el.play().catch(() => {
+            if (ref.current === el && useStore.getState().current?.id === audio.id) {
+              useStore.getState().clearPlaybackPending(audio.id);
+            }
+          });
+        }
       }}
       onTimeUpdate={(e) => trackTime(audio, e.currentTarget.currentTime, e.currentTarget.duration)}
       onPlay={() => {
@@ -135,9 +174,37 @@ export function AudioEngine() {
         useStore.getState().set({ playing: false, loadingSince: null });
         persistProgress(audio, e.currentTarget.duration || e.currentTarget.currentTime);
       }}
-      onError={() => {
+      onError={(e) => {
+        const el = e.currentTarget;
+        const rawUrl = audio.audioUrl ?? "";
+        const isRemote = /^https?:\/\//i.test(rawUrl);
+        if (retryStateRef.current.id !== audio.id) {
+          retryStateRef.current = { id: audio.id, retried: false, proxied: false };
+        }
+        const st = useStore.getState();
+        if (isRemote && !retryStateRef.current.retried) {
+          retryStateRef.current.retried = true;
+          carryAtRef.current = st.current?.id === audio.id ? st.time : audio.progress;
+          resumeAfterLoadRef.current = st.playing || !!st.loadingSince;
+          window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
+            if (useStore.getState().current?.id === audio.id && ref.current === el) {
+              el.load();
+            }
+          }, 1000);
+          return;
+        }
+        if (isRemote && !retryStateRef.current.proxied) {
+          retryStateRef.current.proxied = true;
+          carryAtRef.current = st.current?.id === audio.id ? st.time : audio.progress;
+          resumeAfterLoadRef.current = st.playing || !!st.loadingSince;
+          setProxySrc({ id: audio.id, url: `/api/episodes/${encodeURIComponent(audio.id)}/audio-stream` });
+          return;
+        }
+        resumeAfterLoadRef.current = false;
+        retryStateRef.current = { id: "", retried: false, proxied: false };
         useStore.getState().clearPlaybackPending(audio.id);
-        useStore.getState().notify("音频加载失败，可能是网络或源地址失效", false, {
+        useStore.getState().notify("音频加载失败，可能是网络、代理拦截或源地址失效", false, {
           label: "检查网络",
           run: () => useStore.getState().openSettings("network"),
         });

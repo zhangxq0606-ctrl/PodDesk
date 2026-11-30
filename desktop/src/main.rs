@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Manager, PhysicalPosition, Position, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
@@ -374,10 +374,26 @@ fn main() {
                 last_flush: Instant::now(),
             });
 
+            let revealed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reveal_on_load = revealed.clone();
+            let want_maximized = saved_win.maximized;
+
             let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("PodDesk")
                 .inner_size(width, height)
                 .min_inner_size(720.0, 560.0)
+                .visible(false)
+                .on_page_load(move |win, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished)
+                        && !reveal_on_load.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        if want_maximized {
+                            let _ = win.maximize();
+                        }
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                })
                 .on_navigation(|nav_url| {
                     if is_allowed_in_app(nav_url) {
                         true
@@ -405,9 +421,18 @@ fn main() {
             if let Some((x, y)) = valid_pos {
                 let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
             }
-            if saved_win.maximized {
-                let _ = win.maximize();
-            }
+            let fallback_win = win.clone();
+            let fallback_revealed = revealed.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1800));
+                if !fallback_revealed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    if want_maximized {
+                        let _ = fallback_win.maximize();
+                    }
+                    let _ = fallback_win.show();
+                    let _ = fallback_win.set_focus();
+                }
+            });
 
             let app_for_events = app.handle().clone();
             let win_clone = win.clone();

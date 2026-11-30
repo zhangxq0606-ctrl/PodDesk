@@ -26,6 +26,10 @@ static GITHUB_MIRROR: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(String::ne
 /// Ignores every proxy: the fallback when the system proxy (Clash and the like, on 127.0.0.1) isn't running.
 static DIRECT: Lazy<reqwest::Client> = Lazy::new(|| base().no_proxy().build().unwrap());
 
+pub fn direct_client() -> reqwest::Client {
+    DIRECT.clone()
+}
+
 fn base() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(UA)
@@ -254,10 +258,6 @@ pub fn client() -> reqwest::Client {
         guard.client = built;
     }
     guard.client.clone()
-}
-
-pub fn direct_client() -> reqwest::Client {
-    DIRECT.clone()
 }
 
 /// A GET with up to two retries on connection-level failures, timeouts, 429 and 5xx.

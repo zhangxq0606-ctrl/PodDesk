@@ -13,6 +13,15 @@ const CLIENTS: &[(&str, &str, Option<u32>)] = &[
     ("ANDROID_VR", "1.60.19", Some(32)),
 ];
 
+fn client_headers(name: &str, version: &str) -> Option<(&'static str, String)> {
+    match name {
+        "ANDROID" => Some(("3", format!("com.google.android.youtube/{version} (Linux; U; Android 14) gzip"))),
+        "IOS" => Some(("5", format!("com.google.ios.youtube/{version} (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"))),
+        "ANDROID_VR" => Some(("28", format!("com.google.android.apps.youtube.vr.oculus/{version} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"))),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Track {
     pub base_url: String,
@@ -150,8 +159,126 @@ fn tracks_of(player: &Value) -> Vec<Track> {
         .collect()
 }
 
+fn unescape_html(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn video_info_from_player(player: &Value) -> VideoInfo {
+    let d = &player["videoDetails"];
+    VideoInfo {
+        title: d["title"].as_str().unwrap_or("").to_string(),
+        author: d["author"].as_str().unwrap_or("").to_string(),
+        duration: d["lengthSeconds"].as_str().and_then(|s| s.parse().ok()),
+        published: published_of(player),
+        description: d["shortDescription"].as_str().unwrap_or("").to_string(),
+        tracks: tracks_of(player),
+        original_language: original_language(player),
+    }
+}
+
+pub fn playability_error(player: &Value) -> Option<anyhow::Error> {
+    let ps = &player["playabilityStatus"];
+    let status = ps["status"].as_str().unwrap_or("");
+    let reason = ps["reason"].as_str().unwrap_or("").trim();
+    if status == "OK" || (status.is_empty() && reason.is_empty()) {
+        return None;
+    }
+    let rl = reason.to_lowercase();
+    if status == "LOGIN_REQUIRED" || rl.contains("sign in") || (rl.contains("confirm") && rl.contains("bot")) {
+        return Some(anyhow!(
+            "YouTube 要求验证登录（当前代理节点可能受限，可在设置里登录 YouTube 或切换节点）"
+        ));
+    }
+    if status == "ERROR"
+        || rl.contains("unavailable")
+        || rl.contains("private")
+        || rl.contains("removed")
+        || rl.contains("terminated")
+    {
+        return Some(anyhow!("该视频不可用、已删除或设为私密"));
+    }
+    if !reason.is_empty() {
+        return Some(anyhow!("YouTube 无法访问该视频：{reason}"));
+    }
+    None
+}
+
+fn parse_iso_duration(s: &str) -> Option<f64> {
+    let c = regex::Regex::new(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$")
+        .ok()?
+        .captures(s.trim())?;
+    let h: f64 = c.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+    let m: f64 = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+    let sec: f64 = c.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+    let total = h * 3600.0 + m * 60.0 + sec;
+    (total > 0.0).then_some(total)
+}
+
+fn extract_attr(html: &str, pat: &str) -> Option<String> {
+    let c = regex::Regex::new(pat).ok()?.captures(html)?;
+    let val = unescape_html(c[1].trim());
+    (!val.is_empty()).then_some(val)
+}
+
+pub fn parse_watch_html(html: &str) -> Option<VideoInfo> {
+    if let Some(player) = extract_json_for_markers(
+        html,
+        &[
+            "var ytInitialPlayerResponse = ",
+            "var ytInitialPlayerResponse=",
+            r#"window["ytInitialPlayerResponse"] = "#,
+            r#"window["ytInitialPlayerResponse"]="#,
+        ],
+    ) {
+        let info = video_info_from_player(&player);
+        if !info.title.is_empty() {
+            return Some(info);
+        }
+    }
+    let title = extract_attr(html, r#"<meta\s+(?:property="og:title"|name="title")\s+content="([^"]+)""#)?;
+    let author = extract_attr(html, r#"<link\s+itemprop="name"\s+content="([^"]+)""#)
+        .or_else(|| extract_attr(html, r#"<meta\s+itemprop="name"\s+content="([^"]+)""#))
+        .unwrap_or_default();
+    let description = extract_attr(html, r#"<meta\s+(?:name="description"|property="og:description")\s+content="([^"]*)""#)
+        .unwrap_or_default();
+    let duration = extract_attr(html, r#"<meta\s+itemprop="duration"\s+content="([^"]+)""#)
+        .and_then(|s| parse_iso_duration(&s));
+    let published = extract_attr(html, r#"<meta\s+itemprop="(?:datePublished|uploadDate)"\s+content="([^"]+)""#)
+        .and_then(|s| parse_youtube_date(&s));
+    Some(VideoInfo {
+        title,
+        author,
+        duration,
+        published,
+        description,
+        tracks: vec![],
+        original_language: None,
+    })
+}
+
+pub fn parse_oembed(v: &Value) -> Option<VideoInfo> {
+    let title = v["title"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
+    let author = v["author_name"].as_str().map(str::trim).unwrap_or("").to_string();
+    Some(VideoInfo {
+        title,
+        author,
+        duration: None,
+        published: None,
+        description: String::new(),
+        tracks: vec![],
+        original_language: None,
+    })
+}
+
 pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
     let mut last_err = anyhow!("YouTube 没有返回视频信息");
+    let mut playability_err: Option<anyhow::Error> = None;
     let mut fallback: Option<VideoInfo> = None;
     for &(name, version, sdk) in CLIENTS {
         let mut client = json!({ "clientName": name, "clientVersion": version, "hl": "en" });
@@ -159,7 +286,17 @@ pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
             client["androidSdkVersion"] = json!(sdk);
         }
         let body = json!({ "context": { "client": client }, "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true });
-        let res = net::client().post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").json(&body).send().await;
+        let mut req = net::client()
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(Duration::from_secs(12))
+            .json(&body);
+        if let Some((cid, ua)) = client_headers(name, version) {
+            req = req
+                .header("X-YouTube-Client-Name", cid)
+                .header("X-YouTube-Client-Version", version)
+                .header("User-Agent", ua);
+        }
+        let res = req.send().await;
         let player: Value = match res {
             Ok(r) if r.status().is_success() => match r.json().await {
                 Ok(v) => v,
@@ -177,16 +314,10 @@ pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
                 continue;
             }
         };
-        let d = &player["videoDetails"];
-        let info = VideoInfo {
-            title: d["title"].as_str().unwrap_or("").to_string(),
-            author: d["author"].as_str().unwrap_or("").to_string(),
-            duration: d["lengthSeconds"].as_str().and_then(|s| s.parse().ok()),
-            published: published_of(&player),
-            description: d["shortDescription"].as_str().unwrap_or("").to_string(),
-            tracks: tracks_of(&player),
-            original_language: original_language(&player),
-        };
+        if playability_err.is_none() {
+            playability_err = playability_error(&player);
+        }
+        let info = video_info_from_player(&player);
         if !info.tracks.is_empty() {
             let mut info = info;
             if info.published.is_none() {
@@ -204,7 +335,30 @@ pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
         }
         return Ok(info);
     }
-    Err(last_err)
+    if let Ok(html) = fetch_yt_html(&format!("https://www.youtube.com/watch?v={video_id}&hl=en")).await {
+        if let Some(info) = parse_watch_html(&html) {
+            return Ok(info);
+        }
+    }
+    if let Ok(Ok(r)) = tokio::time::timeout(
+        Duration::from_secs(8),
+        net::client()
+            .get(format!(
+                "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+            ))
+            .send(),
+    )
+    .await
+    {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                if let Some(info) = parse_oembed(&v) {
+                    return Ok(info);
+                }
+            }
+        }
+    }
+    Err(playability_err.unwrap_or(last_err))
 }
 
 pub fn choose<'a>(tracks: &'a [Track], original: Option<&str>, hint: Option<&str>) -> Option<&'a Track> {
@@ -360,13 +514,7 @@ async fn fetch_yt_html(url: &str) -> Result<String> {
     Ok(res.text().await?)
 }
 
-pub fn extract_initial_data(html: &str) -> Option<Value> {
-    let markers = [
-        "var ytInitialData = ",
-        "var ytInitialData=",
-        r#"window["ytInitialData"] = "#,
-        r#"window["ytInitialData"]="#,
-    ];
+fn extract_json_for_markers(html: &str, markers: &[&str]) -> Option<Value> {
     let start_after = markers.iter().find_map(|m| html.find(m).map(|idx| idx + m.len()))?;
     let slice = html.get(start_after..)?;
     let brace_offset = slice.find('{')?;
@@ -402,6 +550,18 @@ pub fn extract_initial_data(html: &str) -> Option<Value> {
     }
     let raw = json_slice.get(..end_idx?)?;
     serde_json::from_str(raw).ok()
+}
+
+pub fn extract_initial_data(html: &str) -> Option<Value> {
+    extract_json_for_markers(
+        html,
+        &[
+            "var ytInitialData = ",
+            "var ytInitialData=",
+            r#"window["ytInitialData"] = "#,
+            r#"window["ytInitialData"]="#,
+        ],
+    )
 }
 
 fn extract_cfg_str(html: &str, key: &str) -> Option<String> {
@@ -982,5 +1142,39 @@ mod tests {
         assert_eq!(batch.items[0].cover, "https://i.ytimg.com/vi/vid_ok_0001/mqdefault.jpg");
         assert_eq!(batch.items[1].video_id, "vid_pl_0002");
         assert_eq!(batch.items[1].duration, Some(615.0));
+    }
+
+    #[test]
+    fn playability_error_and_watch_html_and_oembed_fallbacks() {
+        assert!(playability_error(&json!({"playabilityStatus": {"status": "OK"}})).is_none());
+        let login = playability_error(&json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}})).unwrap().to_string();
+        assert!(login.contains("验证登录"));
+        let unavail = playability_error(&json!({"playabilityStatus": {"status": "ERROR", "reason": "This video is unavailable"}})).unwrap().to_string();
+        assert!(unavail.contains("不可用"));
+
+        let html_json = r#"<html><script>var ytInitialPlayerResponse = {"videoDetails":{"title":"Test {Braces} & Video","author":"Alice","lengthSeconds":"125","shortDescription":"Hello \"world\""},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://example.com/cap?lang=en","languageCode":"en"}]}}};</script></html>"#;
+        let info = parse_watch_html(html_json).unwrap();
+        assert_eq!(info.title, "Test {Braces} & Video");
+        assert_eq!(info.author, "Alice");
+        assert_eq!(info.duration, Some(125.0));
+        assert_eq!(info.tracks.len(), 1);
+
+        let html_meta = r#"<html><head>
+            <meta property="og:title" content="Meta &amp; Title">
+            <meta name="description" content="Desc line">
+            <meta itemprop="duration" content="PT1H2M3S">
+            <meta itemprop="datePublished" content="2026-11-29">
+            <link itemprop="name" content="Bob">
+        </head></html>"#;
+        let meta = parse_watch_html(html_meta).unwrap();
+        assert_eq!(meta.title, "Meta & Title");
+        assert_eq!(meta.author, "Bob");
+        assert_eq!(meta.duration, Some(3723.0));
+        assert!(meta.published.is_some());
+
+        let oembed = parse_oembed(&json!({"title": "Sample", "author_name": "Ch"})).unwrap();
+        assert_eq!(oembed.title, "Sample");
+        assert_eq!(oembed.author, "Ch");
+        assert!(parse_oembed(&json!({"title": ""})).is_none());
     }
 }

@@ -8,7 +8,8 @@
     "windows": {
       "nsis": {
         "languages": ["SimpChinese", "English"],
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "windows/installer-hooks.nsh"
       }
     }
   }

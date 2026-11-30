@@ -424,3 +424,212 @@ svg {
   background: var(--bg);
 }
 
+/* Editorial cold-boot splash reveal (Variant B: layered hero waveform + slow reveal) */
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  user-select: none;
+  cursor: pointer;
+  transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.boot-splash.is-exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-stage {
+  position: relative;
+  width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  transition:
+    opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.boot-splash.is-exiting .boot-stage {
+  opacity: 0;
+  scale: 0.99;
+}
+
+.boot-brand {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.boot-mark {
+  width: 54px;
+  height: 54px;
+  flex: none;
+  animation: boot-rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.boot-title {
+  font-family: var(--font-serif);
+  font-size: 52px;
+  font-weight: 560;
+  letter-spacing: -0.025em;
+  line-height: 0.96;
+  color: var(--ink);
+  animation: boot-rise 500ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+:root[data-theme="dark"] .boot-title {
+  font-weight: 550;
+}
+
+.boot-wave-wrap {
+  width: 100%;
+  height: 96px;
+  animation: boot-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) 340ms both;
+}
+
+.boot-wave-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.boot-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  animation: boot-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) 1820ms both;
+}
+
+.boot-tc {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  min-width: 56px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+}
+
+.boot-quote {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  color: var(--text-2);
+}
+
+.boot-status {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.72;
+  animation: boot-fade 320ms ease 2500ms both;
+}
+
+.boot-sig-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(40px, 9.5vh, 88px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.boot-sig-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  animation: boot-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) 2320ms both;
+}
+
+@media (max-height: 540px) {
+  .boot-sig-wrap {
+    position: static;
+    transform: none;
+    margin-top: 24px;
+  }
+}
+
+.boot-sig-line {
+  width: 36px;
+  height: 1px;
+  background: var(--line-strong);
+  opacity: 0.75;
+}
+
+.boot-sig-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 9px;
+  white-space: nowrap;
+}
+
+.boot-sig-by {
+  font-family: "Palatino Linotype", "Book Antiqua", "Georgia", serif;
+  font-style: italic;
+  font-size: 17px;
+  color: var(--accent-text);
+  opacity: 0.9;
+}
+
+.boot-sig-name {
+  font-family:
+    "KaiTi", "STKaiti", "Kaiti SC", "FangSong", "Noto Serif SC", "Source Han Serif SC", "Songti SC",
+    "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-size: 17px;
+  font-weight: 400;
+  letter-spacing: 0.28em;
+  color: var(--text);
+  opacity: 0.88;
+}
+
+@media (max-width: 560px) {
+  .boot-mark {
+    width: 42px;
+    height: 42px;
+  }
+
+  .boot-title {
+    font-size: 38px;
+  }
+
+  .boot-wave-wrap {
+    height: 76px;
+  }
+}
+
+@keyframes boot-rise {
+  from {
+    opacity: 0;
+    translate: 0 9px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes boot-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+

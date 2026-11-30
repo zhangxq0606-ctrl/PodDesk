@@ -32,6 +32,17 @@ export type ThemeMode = "system" | "light" | "dark";
 export type TitleDisplayMode = "zh-first" | "orig-first" | "orig-only";
 export type SettingsSection = "appearance" | "asr" | "ai" | "network" | "reading";
 
+export interface UpdateDownloadState {
+  status: "idle" | "downloading" | "ready" | "error";
+  version?: string;
+  stage?: string;
+  pct?: number;
+  received?: number;
+  total?: number;
+  fileName?: string;
+  error?: string;
+}
+
 export function resolveTitleDisplayMode(raw: {
   titleDisplayMode?: unknown;
   autoTranslateTitles?: unknown;
@@ -209,6 +220,8 @@ interface AppStore {
   updateModalOpen: boolean;
   checkingUpdate: boolean;
   updateError: string | null;
+  updateDownload: UpdateDownloadState;
+  installingUpdate: boolean;
   notice: { ok: boolean; text: string; action?: { label: string; run: () => void } } | null;
 
   set: (patch: Partial<AppStore>) => void;
@@ -221,6 +234,9 @@ interface AppStore {
   setSubscribeOpen: (open: boolean) => void;
   setUpdateModalOpen: (open: boolean) => void;
   checkUpdate: (force?: boolean) => Promise<UpdateInfo | null>;
+  startUpdateDownload: () => Promise<void>;
+  cancelUpdateDownload: () => void;
+  installDownloadedUpdate: () => Promise<void>;
 
   go: (v: View) => void;
   back: () => void;
@@ -235,7 +251,7 @@ interface AppStore {
   closeMiniPlayer: () => void;
 
   savePrefs: (patch: Partial<Prefs>) => void;
-  bootstrap: () => Promise<void>;
+  bootstrap: (opts?: { deferHeavy?: boolean }) => Promise<void>;
   refreshLibrary: () => Promise<void>;
   loadShowEpisodes: (showId: string) => Promise<Episode[]>;
   addSubscription: (input: string) => Promise<void>;
@@ -325,6 +341,8 @@ function mergeAgents(
     });
 }
 
+let updateDownloadCtrl: AbortController | null = null;
+
 export const useStore = create<AppStore>((set, get) => ({
   ready: false,
   health: null,
@@ -369,6 +387,8 @@ export const useStore = create<AppStore>((set, get) => ({
   updateModalOpen: false,
   checkingUpdate: false,
   updateError: null,
+  updateDownload: { status: "idle" },
+  installingUpdate: false,
   notice: null,
 
   set: (patch) => set(patch),
@@ -387,12 +407,113 @@ export const useStore = create<AppStore>((set, get) => ({
     set({ checkingUpdate: true, updateError: null });
     try {
       const info = await api.checkUpdate(force);
-      set({ updateInfo: info, checkingUpdate: false, updateError: null });
+      set((s) => {
+        const staleReady =
+          s.updateDownload.status !== "downloading" &&
+          s.updateDownload.version &&
+          s.updateDownload.version !== info.latestVersion;
+        return {
+          updateInfo: info,
+          checkingUpdate: false,
+          updateError: null,
+          ...(staleReady ? { updateDownload: { status: "idle" } } : {}),
+        };
+      });
       return info;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "检查更新失败，请检查本机网络或代理设置";
       set({ checkingUpdate: false, updateError: msg });
       return null;
+    }
+  },
+
+  startUpdateDownload: async () => {
+    const { updateInfo, updateDownload } = get();
+    if (!updateInfo?.hasUpdate || updateDownload.status === "downloading") return;
+    updateDownloadCtrl?.abort();
+    const ctrl = new AbortController();
+    updateDownloadCtrl = ctrl;
+    const requestId = `upd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const version = updateInfo.latestVersion;
+    set({
+      updateDownload: {
+        status: "downloading",
+        version,
+        stage: "正在连接下载通道...",
+        pct: 0,
+      },
+    });
+    try {
+      const res = await api.downloadUpdate({
+        requestId,
+        tagName: updateInfo.tagName,
+        signal: ctrl.signal,
+        onProgress: (p) => {
+          if (updateDownloadCtrl !== ctrl) return;
+          set((s) => ({
+            updateDownload: {
+              ...s.updateDownload,
+              status: "downloading",
+              version,
+              stage: p.stage,
+              pct: p.pct ?? s.updateDownload.pct,
+              received: p.received ?? s.updateDownload.received,
+              total: p.total ?? s.updateDownload.total,
+            },
+          }));
+        },
+      });
+      if (updateDownloadCtrl !== ctrl) return;
+      updateDownloadCtrl = null;
+      set({
+        updateDownload: {
+          status: "ready",
+          version,
+          fileName: res.fileName,
+          pct: 1,
+          received: res.size,
+          total: res.size,
+        },
+      });
+      if (!get().updateModalOpen) {
+        get().notify(`PodDesk v${version} 安装包已下载并校验完成`, true, {
+          label: "去安装",
+          run: () => get().setUpdateModalOpen(true),
+        });
+      }
+    } catch (err) {
+      if (updateDownloadCtrl !== ctrl) return;
+      updateDownloadCtrl = null;
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        set({ updateDownload: { status: "idle" } });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : "下载安装包失败";
+      set({ updateDownload: { status: "error", version, error: msg } });
+    }
+  },
+
+  cancelUpdateDownload: () => {
+    updateDownloadCtrl?.abort();
+    updateDownloadCtrl = null;
+    set({ updateDownload: { status: "idle" } });
+  },
+
+  installDownloadedUpdate: async () => {
+    const { updateDownload, installingUpdate } = get();
+    if (installingUpdate || updateDownload.status !== "ready" || !updateDownload.fileName) return;
+    set({ installingUpdate: true });
+    try {
+      const res = await api.installUpdate(updateDownload.fileName);
+      if (res.willQuit) {
+        get().notify("已启动安装向导，PodDesk 即将自动退出以完成更新");
+      } else {
+        get().notify("已打开安装包，请按提示完成安装覆盖");
+      }
+    } catch (err) {
+      get().notify(err instanceof Error ? err.message : "打开安装包失败", false);
+    } finally {
+      set({ installingUpdate: false });
     }
   },
 
@@ -594,79 +715,98 @@ export const useStore = create<AppStore>((set, get) => ({
     return !!(p.baseUrl && p.model && get().keyStatus[p.id]);
   },
 
-  bootstrap: async () => {
-    const [health, settings, shows, recent, latest, rawAgents, asrStatus, cookiesRes] = await Promise.all([
+  bootstrap: async (opts) => {
+    const [health, settings, shows, recent, latest] = await Promise.all([
       api.health(),
       api.getSettings(),
       api.listShows(),
       api.recentEpisodes(),
       api.listEpisodes(undefined, 200).catch(() => [] as Episode[]),
-      api.detectAgents().catch(() => [] as FoundAgent[]),
-      api.getAsrModels().catch(() => null),
-      api.getCookiesStatus().catch(() => ({ hasCookies: false })),
     ]);
 
     const overrides = parseJsonSafe<Record<string, ProviderOverride>>(settings.providerOverrides, {});
     const verifiedAgents = parseJsonSafe<Record<string, FoundAgent["login"]>>(settings.verifiedAgents, {});
-    const agents = mergeAgents(rawAgents, verifiedAgents);
-    const readyAgent = agents.find((a) => a.login === "ready");
     const savedChat = settings.chatProvider;
-    const chatProviderId =
-      savedChat && savedChat !== "gemini" && savedChat !== "qwen"
-        ? savedChat
-        : readyAgent?.kind || "deepseek";
-    const chatModel = savedChat === chatProviderId ? (settings.chatModel ?? "") : "";
+    const initialProvider =
+      savedChat && savedChat !== "gemini" && savedChat !== "qwen" ? savedChat : "deepseek";
+    const chatModel = savedChat === initialProvider ? (settings.chatModel ?? "") : "";
 
     const cacheEntries: Record<string, Episode> = {};
     for (const e of latest) cacheEntries[e.id] = e;
     for (const e of recent) cacheEntries[e.id] = e;
 
-    set((s) => {
-      const nextChoice = normalizeAsrChoice(s.prefs.asrChoice, asrStatus);
-      const nextPrefs = nextChoice !== s.prefs.asrChoice ? { ...s.prefs, asrChoice: nextChoice } : s.prefs;
-      if (nextChoice !== s.prefs.asrChoice) savePrefsLocal(nextPrefs);
-      return {
-        ready: true,
-        health,
-        shows,
-        recentEpisodes: recent,
-        latestEpisodes: latest,
-        episodeCache: { ...s.episodeCache, ...cacheEntries },
-        agents,
-        asrStatus,
-        prefs: nextPrefs,
-        hasCookies: cookiesRes.hasCookies,
-        providerOverrides: overrides,
-        verifiedAgents,
-        chatProviderId,
-        chatModel,
-      };
-    });
+    set((s) => ({
+      ready: true,
+      health,
+      shows,
+      recentEpisodes: recent,
+      latestEpisodes: latest,
+      episodeCache: { ...s.episodeCache, ...cacheEntries },
+      providerOverrides: overrides,
+      verifiedAgents,
+      chatProviderId: initialProvider,
+      chatModel,
+    }));
 
-    const presets = buildProviders(agents, overrides, verifiedAgents).filter((p) => p.needsKey);
-    const [keyEntries, asrKeyEntries] = await Promise.all([
-      Promise.all(
-        presets.map(async (p) => {
-          const res = await api.hasKey(p.id).catch(() => ({ hasKey: false }));
-          return [p.id, res.hasKey] as const;
-        }),
-      ),
-      Promise.all(
-        CLOUD_ASR_PRESETS.filter((p) => p.needsKey).map(async (p) => {
-          const res = await api.hasKey(`asr.${p.id}`).catch(() => ({ hasKey: false }));
-          return [p.id, res.hasKey] as const;
-        }),
-      ),
-    ]);
-    set({
-      keyStatus: Object.fromEntries(keyEntries),
-      asrKeyStatus: Object.fromEntries(asrKeyEntries),
-    });
+    const runHeavyHydration = async () => {
+      const [rawAgents, asrStatus, cookiesRes] = await Promise.all([
+        api.detectAgents().catch(() => [] as FoundAgent[]),
+        api.getAsrModels().catch(() => null),
+        api.getCookiesStatus().catch(() => ({ hasCookies: false })),
+      ]);
 
-    if (readyAgent) {
-      void api.warmAgent(readyAgent.kind).catch(() => {});
+      const agents = mergeAgents(rawAgents, verifiedAgents);
+      const readyAgent = agents.find((a) => a.login === "ready");
+      const resolvedChat =
+        savedChat && savedChat !== "gemini" && savedChat !== "qwen"
+          ? savedChat
+          : readyAgent?.kind || "deepseek";
+
+      set((s) => {
+        const nextChoice = normalizeAsrChoice(s.prefs.asrChoice, asrStatus);
+        const nextPrefs = nextChoice !== s.prefs.asrChoice ? { ...s.prefs, asrChoice: nextChoice } : s.prefs;
+        if (nextChoice !== s.prefs.asrChoice) savePrefsLocal(nextPrefs);
+        return {
+          agents,
+          asrStatus,
+          prefs: nextPrefs,
+          hasCookies: cookiesRes.hasCookies,
+          chatProviderId:
+            s.chatProviderId === initialProvider ? resolvedChat : s.chatProviderId,
+        };
+      });
+
+      const presets = buildProviders(agents, overrides, verifiedAgents).filter((p) => p.needsKey);
+      const [keyEntries, asrKeyEntries] = await Promise.all([
+        Promise.all(
+          presets.map(async (p) => {
+            const res = await api.hasKey(p.id).catch(() => ({ hasKey: false }));
+            return [p.id, res.hasKey] as const;
+          }),
+        ),
+        Promise.all(
+          CLOUD_ASR_PRESETS.filter((p) => p.needsKey).map(async (p) => {
+            const res = await api.hasKey(`asr.${p.id}`).catch(() => ({ hasKey: false }));
+            return [p.id, res.hasKey] as const;
+          }),
+        ),
+      ]);
+      set({
+        keyStatus: Object.fromEntries(keyEntries),
+        asrKeyStatus: Object.fromEntries(asrKeyEntries),
+      });
+
+      if (readyAgent) {
+        void api.warmAgent(readyAgent.kind).catch(() => {});
+      }
+      void get().checkUpdate(false).catch(() => {});
+    };
+
+    if (opts?.deferHeavy) {
+      window.setTimeout(() => void runHeavyHydration(), 2100);
+    } else {
+      await runHeavyHydration();
     }
-    void get().checkUpdate(false).catch(() => {});
   },
 
   refreshLibrary: async () => {

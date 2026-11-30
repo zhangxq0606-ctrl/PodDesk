@@ -134,6 +134,7 @@ pub fn router(state: Arc<AppState>, dist_dir: Option<PathBuf>) -> Router {
         .route("/api/episodes/{id}/transcribe", post(asr::transcribe_episode))
         .route("/api/episodes/{id}/stream-url", get(episodes::episode_stream_url))
         .route("/api/episodes/{id}/bili-stream", get(episodes::bili_media_proxy))
+        .route("/api/episodes/{id}/audio-stream", get(episodes::episode_audio_proxy))
         .route("/api/episodes/{id}/blobs/{kind}", get(episodes::get_blob).post(episodes::set_blob))
         .route("/api/asr/models", get(asr::asr_models))
         .route("/api/asr/models/download", post(asr::download_asr_models))
@@ -156,6 +157,8 @@ pub fn router(state: Arc<AppState>, dist_dir: Option<PathBuf>) -> Router {
         .route("/api/jobs/active", get(active_jobs))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/app/update", get(app_update))
+        .route("/api/app/update/download", post(app_update_download))
+        .route("/api/app/update/install", post(app_update_install))
         .route("/api/app/quit", post(app_quit))
         .route("/api/events/ping", get(ping_sse))
         .nest_service("/api/media", ServeDir::new(media_dir))
@@ -243,6 +246,109 @@ async fn app_update(axum::extract::Query(q): axum::extract::Query<UpdateQuery>) 
         Ok(info) => Json(info).into_response(),
         Err(e) => api_error(StatusCode::BAD_GATEWAY, e.to_string()),
     }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDownloadBody {
+    request_id: Option<String>,
+    tag_name: Option<String>,
+}
+
+async fn app_update_download(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<UpdateDownloadBody>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    let request_id = body
+        .request_id
+        .unwrap_or_else(|| format!("update-{}", uuid::Uuid::new_v4()));
+    let cancel = state.start_job(&request_id);
+    let data_dir = state.data_dir.clone();
+    let tag_name = body.tag_name.clone();
+    let state_clone = state.clone();
+
+    tokio::spawn(async move {
+        let send = |v: Value| {
+            let _ = tx.send(Ok(Event::default().data(v.to_string())));
+        };
+        let tx_prog = tx.clone();
+        let res = crate::update::download_verified_update(
+            &data_dir,
+            tag_name.as_deref(),
+            &cancel,
+            |stage, received, total| {
+                let pct = total
+                    .filter(|&t| t > 0)
+                    .map(|t| (received as f64 / t as f64).clamp(0.0, 1.0));
+                let _ = tx_prog.send(Ok(Event::default().data(
+                    json!({
+                        "type": "progress",
+                        "stage": stage,
+                        "received": received,
+                        "total": total,
+                        "pct": pct,
+                    })
+                    .to_string(),
+                )));
+            },
+        )
+        .await;
+
+        match res {
+            Ok(done) => send(json!({
+                "type": "done",
+                "fileName": done.file_name,
+                "size": done.size,
+                "path": done.path.to_string_lossy(),
+            })),
+            Err(err) => send(json!({ "type": "error", "message": err.to_string() })),
+        }
+        state_clone.finish_job(&request_id, &cancel);
+    });
+
+    Sse::new(tokio_stream::wrappers::UnboundedReceiverStream::new(rx)).keep_alive(KeepAlive::default())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInstallBody {
+    file_name: String,
+}
+
+async fn app_update_install(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<UpdateInstallBody>,
+) -> Response {
+    let path = match crate::update::resolve_install_path(
+        &state.data_dir,
+        &body.file_name,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ) {
+        Ok(p) => p,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let should_quit = match crate::update::launch_installer(&path) {
+        Ok(q) => q,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let has_quit_hook = {
+        let guard = state.quit_tx.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_some()
+    };
+    let will_quit = should_quit && has_quit_hook;
+    if will_quit {
+        state.cancel_all_jobs();
+        let state_quit = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some(tx) = state_quit.quit_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(());
+            }
+        });
+    }
+    Json(json!({ "ok": true, "willQuit": will_quit })).into_response()
 }
 
 async fn cancel_job(

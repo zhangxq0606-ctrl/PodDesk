@@ -1,10 +1,14 @@
 //! Lightweight in-app update checker backed by GitHub Releases (no auto-overwrite or private server).
 use crate::net;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -12,6 +16,7 @@ const RELEASES_API: &str = "https://api.github.com/repos/zhangxq0606-ctrl/PodDes
 const RELEASES_ATOM: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases.atom";
 const RELEASES_PAGE: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases";
 const DOWNLOAD_BASE: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases/download";
+const WEBSITE_DL_BASE: &str = "https://poddesk.captainxq.me/dl";
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -301,7 +306,11 @@ async fn fetch_via_api(current: &str, os: &str, arch: &str, now_ms: i64) -> Resu
 
 async fn fetch_via_atom(current: &str, os: &str, arch: &str, now_ms: i64) -> Result<UpdateInfo> {
     let mut last_err = anyhow!("无法访问发布订阅");
-    for url in net::github_release_urls(RELEASES_ATOM) {
+    let mut urls = net::github_release_urls(RELEASES_ATOM);
+    if net::effective_proxy().is_empty() && net::github_mirror().is_empty() {
+        urls.sort_by_key(|u| u.starts_with("https://github.com/"));
+    }
+    for url in urls {
         let resp = tokio::time::timeout(
             Duration::from_secs(8),
             net::client()
@@ -351,6 +360,225 @@ pub async fn check(force: bool) -> Result<UpdateInfo> {
 
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), info.clone()));
     Ok(info)
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadedUpdate {
+    pub file_name: String,
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+pub fn update_asset_urls(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Vec<String> {
+    let github_url = format!("{DOWNLOAD_BASE}/{tag}/{file_name}");
+    let website_url = format!("{WEBSITE_DL_BASE}/{tag}/{file_name}");
+    const PUBLIC_MIRRORS: &[&str] = &["https://ghfast.top", "https://gh-proxy.com"];
+    let mut urls = Vec::new();
+    let mut push_unique = |u: String| {
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    };
+    let custom = custom_mirror.trim().trim_end_matches('/');
+    if !custom.is_empty() {
+        push_unique(format!("{custom}/{github_url}"));
+    }
+    if has_proxy {
+        push_unique(github_url.clone());
+        push_unique(website_url);
+        for m in PUBLIC_MIRRORS {
+            push_unique(format!("{m}/{github_url}"));
+        }
+    } else {
+        push_unique(website_url);
+        for m in PUBLIC_MIRRORS {
+            push_unique(format!("{m}/{github_url}"));
+        }
+        push_unique(github_url);
+    }
+    urls
+}
+
+pub fn parse_sha256_entry(sums_text: &str, file_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if name.trim_start_matches('*') == file_name && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn sha256_file_blocking(path: &Path) -> Result<(String, u64)> {
+    let mut file = std::fs::File::open(path).with_context(|| format!("无法读取安装包 {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((hex::encode(hasher.finalize()), size))
+}
+
+async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Result<String> {
+    let urls = update_asset_urls(tag, "SHA256SUMS.txt", has_proxy, custom_mirror);
+    let mut last_err = anyhow!("无法获取安装包校验清单");
+    for url in &urls {
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            net::client().get(url).header("User-Agent", "podcast-desk").send(),
+        )
+        .await;
+        match resp {
+            Ok(Ok(r)) if r.status().is_success() => match r.text().await {
+                Ok(text) => {
+                    if let Some(hash) = parse_sha256_entry(&text, file_name) {
+                        return Ok(hash);
+                    }
+                    last_err = anyhow!("校验清单中未找到 {file_name}");
+                }
+                Err(e) => last_err = anyhow!("读取校验清单失败：{e}"),
+            },
+            Ok(Ok(r)) => last_err = anyhow!("校验清单返回 HTTP {}", r.status().as_u16()),
+            Ok(Err(e)) => last_err = net::describe(e),
+            Err(_) => last_err = anyhow!("请求校验清单超时"),
+        }
+    }
+    Err(last_err)
+}
+
+async fn cleanup_stale_updates(dir: &Path, keep_file: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != keep_file {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+pub async fn download_verified_update(
+    data_dir: &Path,
+    requested_tag: Option<&str>,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&str, u64, Option<u64>),
+) -> Result<DownloadedUpdate> {
+    on_progress("正在确认最新版本信息...", 0, None);
+    let tag = match requested_tag.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let sem = parse_semver(raw).ok_or_else(|| anyhow!("无效的版本号：{raw}"))?;
+            format!("v{}.{}.{}", sem.0, sem.1, sem.2)
+        }
+        None => check(false).await?.tag_name,
+    };
+    let sem = parse_semver(&tag).ok_or_else(|| anyhow!("无效的发布标签：{tag}"))?;
+    let ver = format!("{}.{}.{}", sem.0, sem.1, sem.2);
+    let (_, asset_suffix) = current_platform();
+    let suffix = asset_suffix.ok_or_else(|| anyhow!("当前系统暂不支持应用内下载安装包，请前往 GitHub Releases"))?;
+    let file_name = format!("PodDesk_{ver}{suffix}");
+
+    let updates_dir = data_dir.join("updates");
+    tokio::fs::create_dir_all(&updates_dir).await?;
+    cleanup_stale_updates(&updates_dir, &file_name).await;
+
+    let has_proxy = !net::effective_proxy().is_empty();
+    let custom_mirror = net::github_mirror();
+    on_progress("正在获取安全校验信息...", 0, None);
+    let expected_hash = fetch_sha256_for_asset(&tag, &file_name, has_proxy, &custom_mirror).await?;
+
+    let dest = updates_dir.join(&file_name);
+    if dest.is_file() {
+        let dest_check = dest.clone();
+        if let Ok((got, size)) = tokio::task::spawn_blocking(move || sha256_file_blocking(&dest_check)).await? {
+            if got == expected_hash {
+                on_progress("本地安装包校验已通过", size, Some(size));
+                return Ok(DownloadedUpdate {
+                    file_name,
+                    path: dest,
+                    size,
+                });
+            }
+        }
+        let _ = tokio::fs::remove_file(&dest).await;
+    }
+
+    let staging = updates_dir.join(format!("{file_name}.staging"));
+    let _ = tokio::fs::remove_file(&staging).await;
+    let urls = update_asset_urls(&tag, &file_name, has_proxy, &custom_mirror);
+    on_progress("正在连接下载通道...", 0, None);
+    crate::asr::download_from_candidates(&urls, &staging, cancel, |rec, tot| {
+        on_progress("正在下载安装包...", rec, tot);
+    })
+    .await?;
+
+    on_progress("正在校验安装包完整性...", 0, None);
+    let staging_check = staging.clone();
+    let (got_hash, size) = tokio::task::spawn_blocking(move || sha256_file_blocking(&staging_check)).await??;
+    if got_hash != expected_hash {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(anyhow!("安装包 SHA-256 校验未通过，已自动删除，请重试"));
+    }
+    tokio::fs::rename(&staging, &dest).await?;
+    Ok(DownloadedUpdate {
+        file_name,
+        path: dest,
+        size,
+    })
+}
+
+pub fn resolve_install_path(data_dir: &Path, file_name: &str, os: &str, arch: &str) -> Result<PathBuf> {
+    let trimmed = file_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(anyhow!("非法的安装包文件名"));
+    }
+    let (_, asset_suffix) = platform_target(os, arch);
+    let suffix = asset_suffix.ok_or_else(|| anyhow!("当前平台暂不支持自动打开安装包"))?;
+    if !trimmed.starts_with("PodDesk_") || !trimmed.ends_with(suffix) {
+        return Err(anyhow!("安装包与当前系统平台不匹配"));
+    }
+    let path = data_dir.join("updates").join(trimmed);
+    if !path.is_file() {
+        return Err(anyhow!("未找到已下载的安装包，请先重新下载"));
+    }
+    Ok(path)
+}
+
+pub fn launch_installer(path: &Path) -> Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new(path)
+            .spawn()
+            .with_context(|| format!("无法启动安装程序 {}", path.display()))?;
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .with_context(|| format!("无法打开磁盘镜像 {}", path.display()))?;
+        return Ok(false);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = path;
+        Err(anyhow!("当前平台暂不支持自动拉起安装包"))
+    }
 }
 
 #[cfg(test)]
@@ -461,5 +689,59 @@ mod tests {
         let same = parse_atom_releases(xml, "0.2.3", "macos", "aarch64", 456).unwrap();
         assert!(!same.has_update);
         assert_eq!(same.asset_name.as_deref(), Some("PodDesk_0.2.3_aarch64.dmg"));
+    }
+
+    #[test]
+    fn builds_domestic_first_or_proxy_first_update_urls_and_parses_sha256() {
+        let no_proxy = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", false, "");
+        assert_eq!(
+            no_proxy[0],
+            "https://poddesk.captainxq.me/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
+        );
+        assert!(no_proxy[1].starts_with("https://ghfast.top/"));
+        assert!(no_proxy.last().unwrap().starts_with("https://github.com/"));
+
+        let with_proxy = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", true, "");
+        assert!(with_proxy[0].starts_with("https://github.com/"));
+        assert_eq!(
+            with_proxy[1],
+            "https://poddesk.captainxq.me/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
+        );
+
+        let with_custom = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", false, "https://m.example.com/");
+        assert_eq!(
+            with_custom[0],
+            "https://m.example.com/https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
+        );
+
+        let sums = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 *PodDesk_0.3.1_x64-setup.exe\n\
+                    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  PodDesk_0.3.1_aarch64.dmg\n";
+        assert_eq!(
+            parse_sha256_entry(sums, "PodDesk_0.3.1_x64-setup.exe").as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parse_sha256_entry(sums, "PodDesk_0.3.1_aarch64.dmg").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(parse_sha256_entry(sums, "other.exe"), None);
+    }
+
+    #[test]
+    fn validates_install_paths_strictly() {
+        let dir = std::env::temp_dir().join(format!("pdesk-upd-test-{}", uuid::Uuid::new_v4()));
+        let updates = dir.join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let file = updates.join("PodDesk_0.3.1_x64-setup.exe");
+        std::fs::write(&file, b"stub").unwrap();
+
+        assert!(resolve_install_path(&dir, "../evil.exe", "windows", "x86_64").is_err());
+        assert!(resolve_install_path(&dir, "PodDesk_0.3.1_aarch64.dmg", "windows", "x86_64").is_err());
+        assert!(resolve_install_path(&dir, "missing.exe", "windows", "x86_64").is_err());
+        assert_eq!(
+            resolve_install_path(&dir, "PodDesk_0.3.1_x64-setup.exe", "windows", "x86_64").unwrap(),
+            file
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

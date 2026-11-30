@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { CheckCircle2, Copy, Download, ExternalLink, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, Copy, Download, ExternalLink, Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
 import { copyTextSafe } from "./chat/CopyMenu";
@@ -15,13 +15,30 @@ function formatAssetSize(bytes?: number | null): string | null {
 }
 
 export function UpdateModal() {
-  const { open, setOpen, updateInfo, checkingUpdate, checkUpdate, notify } = useStore(
+  const {
+    open,
+    setOpen,
+    updateInfo,
+    checkingUpdate,
+    checkUpdate,
+    updateDownload,
+    installingUpdate,
+    startUpdateDownload,
+    cancelUpdateDownload,
+    installDownloadedUpdate,
+    notify,
+  } = useStore(
     useShallow((s) => ({
       open: s.updateModalOpen,
       setOpen: s.setUpdateModalOpen,
       updateInfo: s.updateInfo,
       checkingUpdate: s.checkingUpdate,
       checkUpdate: s.checkUpdate,
+      updateDownload: s.updateDownload,
+      installingUpdate: s.installingUpdate,
+      startUpdateDownload: s.startUpdateDownload,
+      cancelUpdateDownload: s.cancelUpdateDownload,
+      installDownloadedUpdate: s.installDownloadedUpdate,
       notify: s.notify,
     })),
   );
@@ -39,9 +56,17 @@ export function UpdateModal() {
 
   const sizeLabel = formatAssetSize(updateInfo.assetSize);
   const dateLabel = updateInfo.publishedAt ? updateInfo.publishedAt.slice(0, 10) : null;
-  const showMacGuide =
+  const isMac =
     updateInfo.platform === "macos-arm64" ||
     (typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac"));
+  const isSameVersionDownload = updateDownload.version === updateInfo.latestVersion;
+  const isDownloading = updateDownload.status === "downloading";
+  const isReady = isSameVersionDownload && updateDownload.status === "ready" && !!updateDownload.fileName;
+  const downloadErr = isSameVersionDownload && updateDownload.status === "error" ? updateDownload.error : null;
+  const pctNum = updateDownload.pct != null ? Math.round(updateDownload.pct * 100) : null;
+  const recLabel = formatAssetSize(updateDownload.received);
+  const totLabel = formatAssetSize(updateDownload.total ?? updateInfo.assetSize);
+  const fallbackBrowserUrl = updateInfo.mirrorDownloadUrl || updateInfo.downloadUrl;
 
   return (
     <div
@@ -84,7 +109,45 @@ export function UpdateModal() {
             <Markdown text={updateInfo.notes || "暂无更新说明。"} onSeek={noopSeek} />
           </div>
 
-          {showMacGuide && (
+          {isDownloading && (
+            <div className="update-progress-box">
+              <div className="update-progress-meta">
+                <span className="row-tight">
+                  <Loader2 size={13} className="spin" />
+                  <span>{updateDownload.stage || "正在下载安装包..."}</span>
+                </span>
+                <span className="muted small">
+                  {recLabel && totLabel
+                    ? `${recLabel} / ${totLabel}${pctNum != null ? ` (${pctNum}%)` : ""}`
+                    : recLabel
+                      ? recLabel
+                      : pctNum != null
+                        ? `${pctNum}%`
+                        : ""}
+                </span>
+              </div>
+              <div className="bar">
+                <div style={{ width: `${Math.max(4, pctNum ?? 8)}%` }} />
+              </div>
+            </div>
+          )}
+
+          {isReady && (
+            <div className="update-ready-box">
+              <ShieldCheck size={15} />
+              <span>
+                已下载并完成 SHA-256 校验（<code>{updateDownload.fileName}</code>），{isMac ? "点击打开磁盘镜像后拖入「应用程序」覆盖即可。" : "点击安装将启动安装向导并自动退出当前程序。"}
+              </span>
+            </div>
+          )}
+
+          {downloadErr && (
+            <p className="error-text small" style={{ margin: 0 }}>
+              {downloadErr}
+            </p>
+          )}
+
+          {isMac && (
             <div className="update-mac-hint">
               <p className="update-mac-title">macOS 安装提示</p>
               <p className="muted small">
@@ -115,7 +178,7 @@ export function UpdateModal() {
                   }
                 })
               }
-              disabled={checkingUpdate}
+              disabled={checkingUpdate || isDownloading}
             >
               <RefreshCw size={14} className={checkingUpdate ? "spin" : undefined} />
               <span>{checkingUpdate ? "检查中..." : "重新检查"}</span>
@@ -130,27 +193,40 @@ export function UpdateModal() {
                 <ExternalLink size={14} />
                 <span>Release 说明</span>
               </a>
-              {updateInfo.mirrorDownloadUrl ? (
-                <a
-                  className="btn"
-                  href={updateInfo.mirrorDownloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Download size={14} />
-                  <span>国内镜像下载</span>
-                </a>
-              ) : null}
               {updateInfo.hasUpdate ? (
-                <a
-                  className="btn primary"
-                  href={updateInfo.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Download size={14} />
-                  <span>下载安装包</span>
-                </a>
+                <>
+                  {!isDownloading && !isReady && (
+                    <a
+                      className="btn ghost"
+                      href={fallbackBrowserUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="若应用内下载受限，可改用浏览器打开"
+                    >
+                      <span>浏览器下载</span>
+                    </a>
+                  )}
+                  {isDownloading ? (
+                    <button type="button" className="btn" onClick={cancelUpdateDownload}>
+                      <span>取消下载</span>
+                    </button>
+                  ) : isReady ? (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={installingUpdate}
+                      onClick={() => void installDownloadedUpdate()}
+                    >
+                      {installingUpdate ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                      <span>{isMac ? "打开安装包" : "立即安装并退出"}</span>
+                    </button>
+                  ) : (
+                    <button type="button" className="btn primary" onClick={() => void startUpdateDownload()}>
+                      <Download size={14} />
+                      <span>{downloadErr ? "重试下载" : "应用内下载更新"}</span>
+                    </button>
+                  )}
+                </>
               ) : (
                 <span className="muted small row-tight">
                   <CheckCircle2 size={14} />

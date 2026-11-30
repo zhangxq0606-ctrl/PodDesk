@@ -207,6 +207,55 @@ pub async fn get_transcript(State(state): State<Arc<AppState>>, AxumPath(id): Ax
     }
 }
 
+pub(crate) async fn resolve_youtube_video_info(
+    state: &AppState,
+    video_id: &str,
+    need_tracks: bool,
+) -> Result<youtube::VideoInfo, String> {
+    let primary = youtube::video_info(video_id).await;
+    let should_try_ytdlp = match &primary {
+        Ok(info) => need_tracks && info.tracks.is_empty(),
+        Err(_) => true,
+    };
+    if !should_try_ytdlp {
+        return primary.map_err(|e| e.to_string());
+    }
+    let data = state.data_dir.clone();
+    let yt_login = state.yt_login.clone();
+    let vid = video_id.to_string();
+    let ytdlp_res = asr::with_ytdlp(&state.data_dir, move |bin| {
+        let d = data.clone();
+        let v = vid.clone();
+        let login = yt_login.clone();
+        async move { asr::youtube_video_info(&d, &bin, &v, login).await }
+    })
+    .await;
+    match (primary, ytdlp_res) {
+        (Ok(base), Ok(extra)) => {
+            if !extra.tracks.is_empty() {
+                Ok(youtube::VideoInfo {
+                    title: if base.title.is_empty() { extra.title } else { base.title },
+                    author: if base.author.is_empty() { extra.author } else { base.author },
+                    duration: base.duration.or(extra.duration),
+                    published: base.published.or(extra.published),
+                    description: if base.description.is_empty() {
+                        extra.description
+                    } else {
+                        base.description
+                    },
+                    tracks: extra.tracks,
+                    original_language: base.original_language.or(extra.original_language),
+                })
+            } else {
+                Ok(base)
+            }
+        }
+        (Ok(base), Err(_)) => Ok(base),
+        (Err(_), Ok(extra)) => Ok(extra),
+        (Err(e), Err(_)) => Err(e.to_string()),
+    }
+}
+
 pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
     let ep = {
         let conn = state.db_lock();
@@ -256,9 +305,9 @@ pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumP
             }))
             .into_response();
         }
-        let info = match youtube::video_info(video_id).await {
+        let info = match resolve_youtube_video_info(&state, video_id, true).await {
             Ok(i) => i,
-            Err(e) => return api_error(StatusCode::BAD_GATEWAY, e.to_string()),
+            Err(msg) => return api_error(StatusCode::BAD_GATEWAY, msg),
         };
         let Some(chosen) = youtube::choose(&info.tracks, info.original_language.as_deref(), youtube::script_hint(&ep.title)).cloned() else {
             return api_error(StatusCode::NOT_FOUND, "该视频暂无可用的官方字幕");
@@ -708,6 +757,103 @@ pub async fn episode_stream_url(
     }
 }
 
+fn build_stream_proxy_response(res: reqwest::Response, fallback_ct: &'static str) -> Response {
+    let status = res.status();
+    let mut builder = Response::builder().status(status);
+    let raw_ct = res
+        .headers()
+        .get(header::CONTENT_TYPE.as_str())
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase());
+    let use_fallback_ct = raw_ct
+        .as_deref()
+        .is_none_or(|ct| ct.is_empty() || ct.starts_with("application/octet-stream"));
+    for h in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        if h == header::CONTENT_TYPE && use_fallback_ct {
+            continue;
+        }
+        if let Some(val) = res.headers().get(h.as_str()) {
+            builder = builder.header(h, val.clone());
+        }
+    }
+    if res.headers().get(header::ACCEPT_RANGES.as_str()).is_none() {
+        builder = builder.header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+    if use_fallback_ct {
+        builder = builder.header(header::CONTENT_TYPE, HeaderValue::from_static(fallback_ct));
+    }
+    builder
+        .body(Body::from_stream(res.bytes_stream()))
+        .unwrap_or_else(|_| api_error(StatusCode::BAD_GATEWAY, "构造流响应失败"))
+}
+
+fn infer_audio_content_type(url: &str) -> &'static str {
+    let clean = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    if clean.ends_with(".m4a") || clean.ends_with(".mp4") {
+        "audio/mp4"
+    } else if clean.ends_with(".aac") {
+        "audio/aac"
+    } else if clean.ends_with(".ogg") || clean.ends_with(".opus") {
+        "audio/ogg"
+    } else if clean.ends_with(".wav") {
+        "audio/wav"
+    } else if clean.ends_with(".flac") {
+        "audio/flac"
+    } else if clean.ends_with(".webm") {
+        "audio/webm"
+    } else {
+        "audio/mpeg"
+    }
+}
+
+pub async fn episode_audio_proxy(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    let audio_url = {
+        let conn = state.db_lock();
+        match db::get_episode(&conn, &id) {
+            Ok(Some(ep)) => ep.audio_url.unwrap_or_default(),
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "单集不存在"),
+            Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    let trimmed = audio_url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return api_error(StatusCode::BAD_REQUEST, "该单集不是远程音频地址");
+    }
+    let range_header = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let fallback_ct = infer_audio_content_type(trimmed);
+    let clients = if net::effective_proxy().is_empty() {
+        vec![net::direct_client()]
+    } else {
+        vec![net::client(), net::direct_client()]
+    };
+    for client in clients {
+        let mut req = client.get(trimmed);
+        if let Some(r) = &range_header {
+            req = req.header(header::RANGE, r);
+        }
+        let Ok(Ok(res)) = tokio::time::timeout(std::time::Duration::from_secs(12), req.send()).await else {
+            continue;
+        };
+        let status = res.status();
+        if status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
+            return build_stream_proxy_response(res, fallback_ct);
+        }
+    }
+    api_error(StatusCode::BAD_GATEWAY, "音频流读取失败，请检查网络或代理设置")
+}
+
 pub async fn bili_media_proxy(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -761,26 +907,7 @@ pub async fn bili_media_proxy(
                 if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
                     continue;
                 }
-                let mut builder = Response::builder().status(status);
-                for h in [
-                    header::CONTENT_TYPE,
-                    header::CONTENT_LENGTH,
-                    header::CONTENT_RANGE,
-                    header::ACCEPT_RANGES,
-                ] {
-                    if let Some(val) = res.headers().get(h.as_str()) {
-                        builder = builder.header(h, val.clone());
-                    }
-                }
-                if res.headers().get(header::ACCEPT_RANGES.as_str()).is_none() {
-                    builder = builder.header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-                }
-                if res.headers().get(header::CONTENT_TYPE.as_str()).is_none() {
-                    builder = builder.header(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
-                }
-                return builder
-                    .body(Body::from_stream(res.bytes_stream()))
-                    .unwrap_or_else(|_| api_error(StatusCode::BAD_GATEWAY, "构造流响应失败"));
+                return build_stream_proxy_response(res, "video/mp4");
             }
         }
     }

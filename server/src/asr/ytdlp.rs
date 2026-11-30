@@ -765,6 +765,129 @@ async fn stream_once(ytdlp: &Path, video_id: &str, extra: &[String]) -> Result<S
     Ok(StreamInfo { url, duration })
 }
 
+fn collect_ytdlp_tracks(
+    obj: Option<&serde_json::Map<String, serde_json::Value>>,
+    auto: bool,
+    out: &mut Vec<crate::youtube::Track>,
+) {
+    let Some(map) = obj else { return };
+    for (lang, list) in map {
+        if lang == "live_chat" {
+            continue;
+        }
+        let Some(entries) = list.as_array() else { continue };
+        let clean_lang = if auto {
+            lang.strip_suffix("-orig").unwrap_or(lang)
+        } else {
+            lang.as_str()
+        };
+        let mut best: Option<(u8, String)> = None;
+        for item in entries {
+            let Some(url) = item["url"].as_str() else { continue };
+            if url.contains("exp=xpe") || (auto && url.contains("tlang=")) {
+                continue;
+            }
+            let rank = match item["ext"].as_str().unwrap_or("") {
+                "json3" => 4,
+                "vtt" => 3,
+                "srv3" => 2,
+                "srt" => 1,
+                _ => 0,
+            };
+            if rank == 0 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+                best = Some((rank, url.to_string()));
+            }
+        }
+        if let Some((_, url)) = best {
+            out.push(crate::youtube::Track {
+                base_url: url,
+                language: clean_lang.to_string(),
+                auto,
+            });
+        }
+    }
+}
+
+pub fn parse_ytdlp_video_info(v: &serde_json::Value) -> Result<crate::youtube::VideoInfo> {
+    let title = v["title"].as_str().unwrap_or("").trim().to_string();
+    if title.is_empty() {
+        return Err(anyhow!("YouTube 没有返回视频信息"));
+    }
+    let author = v["channel"]
+        .as_str()
+        .or_else(|| v["uploader"].as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let duration = v["duration"].as_f64().filter(|&d| d.is_finite() && d > 0.0);
+    let published = v["upload_date"]
+        .as_str()
+        .and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.len() == 8 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                let iso = format!("{}-{}-{}", &trimmed[0..4], &trimmed[4..6], &trimmed[6..8]);
+                crate::youtube::parse_youtube_date(&iso)
+            } else {
+                None
+            }
+        });
+    let description = v["description"].as_str().unwrap_or("").to_string();
+    let original_language = v["language"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut tracks = Vec::new();
+    collect_ytdlp_tracks(v["subtitles"].as_object(), false, &mut tracks);
+    collect_ytdlp_tracks(v["automatic_captions"].as_object(), true, &mut tracks);
+    Ok(crate::youtube::VideoInfo {
+        title,
+        author,
+        duration,
+        published,
+        description,
+        tracks,
+        original_language,
+    })
+}
+
+async fn youtube_video_info_once(ytdlp: &Path, video_id: &str, extra: &[String]) -> Result<crate::youtube::VideoInfo> {
+    warm_ytdlp(ytdlp).await;
+    let mut cmd = ytdlp_command(ytdlp);
+    cmd.args(["-j", "--no-playlist", "--no-warnings", "--skip-download"]).args(extra);
+    cmd.arg(format!("https://www.youtube.com/watch?v={video_id}"));
+    let out = tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output())
+        .await
+        .map_err(|_| anyhow!("获取视频信息超时"))?
+        .context("无法启动 yt-dlp")?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| {
+        let reason = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .last()
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        anyhow!("YouTube 无法访问该视频：{reason}")
+    })?;
+    parse_ytdlp_video_info(&v)
+}
+
+pub async fn youtube_video_info(
+    data: &Path,
+    ytdlp: &Path,
+    video_id: &str,
+    yt_login: Option<Arc<dyn crate::YtLoginBridge>>,
+) -> Result<crate::youtube::VideoInfo> {
+    with_bot_fallback(data, yt_login, |extra| async move {
+        youtube_video_info_once(ytdlp, video_id, &extra).await
+    })
+    .await
+}
+
 #[cfg(test)]
 mod cookies_tests {
     use super::*;
@@ -816,5 +939,36 @@ mod cookies_tests {
         assert!(is_format_or_challenge_error("这个视频没有可直接播放的格式"));
         assert!(is_format_or_challenge_error("WARNING: n challenge solving failed"));
         assert!(!is_format_or_challenge_error("已取消"));
+    }
+
+    #[test]
+    fn parses_ytdlp_video_info_and_tracks() {
+        let v = serde_json::json!({
+            "title": "Demo Talk",
+            "channel": "Demo Channel",
+            "duration": 612.0,
+            "upload_date": "20261129",
+            "description": "Summary",
+            "language": "en",
+            "subtitles": {
+                "en": [
+                    {"ext": "srt", "url": "https://sub.example/en.srt"},
+                    {"ext": "json3", "url": "https://sub.example/en.json3"}
+                ]
+            },
+            "automatic_captions": {
+                "zh-Hans": [
+                    {"ext": "vtt", "url": "https://sub.example/zh.vtt&tlang=zh"}
+                ]
+            }
+        });
+        let info = parse_ytdlp_video_info(&v).unwrap();
+        assert_eq!(info.title, "Demo Talk");
+        assert_eq!(info.author, "Demo Channel");
+        assert_eq!(info.duration, Some(612.0));
+        assert!(info.published.is_some());
+        assert_eq!(info.original_language.as_deref(), Some("en"));
+        assert_eq!(info.tracks.len(), 1);
+        assert_eq!(info.tracks[0].base_url, "https://sub.example/en.json3");
     }
 }

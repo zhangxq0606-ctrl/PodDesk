@@ -1,5 +1,6 @@
-import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { BootSplash } from "./components/BootSplash";
 import { ConfirmHost } from "./components/ConfirmHost";
 import { HomeView, ShowView } from "./components/Lists";
 import { EpisodeView } from "./components/PlayerPanel";
@@ -102,6 +103,41 @@ function AppShell() {
   );
 
   const [bootError, setBootError] = useState<string | null>(null);
+  const [splashPhase, setSplashPhase] = useState<"enter" | "exit" | "done">("enter");
+  const [mountWorkspace, setMountWorkspace] = useState(false);
+  const bootStartRef = useRef(typeof performance !== "undefined" ? performance.now() : Date.now());
+  const skipSplash = useCallback(() => {
+    setMountWorkspace(true);
+    setSplashPhase((p) => (p === "enter" ? "exit" : p));
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setMountWorkspace(true);
+      setSplashPhase("done");
+      return;
+    }
+    if (splashPhase !== "enter") {
+      setMountWorkspace(true);
+      return;
+    }
+    const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - bootStartRef.current;
+    const mountDelay = Math.max(0, 2040 - elapsed);
+    const exitDelay = Math.max(0, 3050 - elapsed);
+    const mountTimer = window.setTimeout(() => setMountWorkspace(true), mountDelay);
+    const exitTimer = window.setTimeout(() => setSplashPhase("exit"), exitDelay);
+    return () => {
+      window.clearTimeout(mountTimer);
+      window.clearTimeout(exitTimer);
+    };
+  }, [ready, splashPhase]);
+
+  useEffect(() => {
+    if (splashPhase !== "exit") return;
+    const t = window.setTimeout(() => setSplashPhase("done"), 380);
+    return () => window.clearTimeout(t);
+  }, [splashPhase]);
 
   useEffect(() => {
     if (useLayout.getState().sideDrawerOpen) {
@@ -110,7 +146,7 @@ function AppShell() {
   }, [view]);
 
   useEffect(() => {
-    void bootstrap().catch((err) => {
+    void bootstrap({ deferHeavy: true }).catch((err) => {
       setBootError(err instanceof Error ? err.message : "连接本地服务失败");
     });
   }, [bootstrap]);
@@ -264,16 +300,6 @@ function AppShell() {
     );
   }
 
-  if (!ready) {
-    return (
-      <div className="boot">
-        <div className="panel-empty">
-          <p className="muted">正在启动工作台…</p>
-        </div>
-      </div>
-    );
-  }
-
   const isEpisode = view.kind === "episode";
   const dockedOpen = !isEpisode && sideOpen;
   const showThemeLab =
@@ -282,7 +308,9 @@ function AppShell() {
     new URLSearchParams(window.location.search).get("lab") === "1";
 
   return (
-    <div
+    <>
+      {ready && mountWorkspace && (
+        <div
       className={`app sub-${subSize} chat-${chatSize} ${dockedOpen ? "" : "side-collapsed"} ${isEpisode ? "is-episode" : ""}`}
       style={
         {
@@ -327,7 +355,12 @@ function AppShell() {
           <DevThemeLab />
         </Suspense>
       )}
-    </div>
+        </div>
+      )}
+      {splashPhase !== "done" && (
+        <BootSplash ready={ready} exiting={splashPhase === "exit"} onSkip={skipSplash} />
+      )}
+    </>
   );
 }
 

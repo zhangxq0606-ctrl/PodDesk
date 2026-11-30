@@ -22,7 +22,7 @@ pub struct SubscriptionInput {
 }
 
 async fn single_youtube(state: &AppState, video_id: &str) -> Result<Episode, String> {
-    let info = youtube::video_info(video_id).await.map_err(|e| e.to_string())?;
+    let info = super::episodes::resolve_youtube_video_info(state, video_id, false).await?;
     let ep = Episode {
         id: short_hash(&format!("single:{video_id}"), 20),
         show_id: "single".into(),
