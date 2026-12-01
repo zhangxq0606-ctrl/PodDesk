@@ -39,11 +39,23 @@
    cargo check --manifest-path desktop/Cargo.toml
    ```
    确认前后端两份 `Cargo.lock` 同步刷新到 `<X.Y.Z>`。
-2. **核对官网与本地全检**：若安装包体积或平台指引有变化，同步微调 [website/index.html](../website/index.html) 中 `RELEASE` 配置区的体积说明；执行本地全量校验：
+2. **核对官网与本地全检**：若安装包体积或平台指引有变化，同步微调 [website/index.html](../website/index.html) 中 `RELEASE` 配置区的体积说明；随后逐项核对官网静态备用下载链接（JS 未加载时用户点到的正是这组静态兜底值，必须与 `RELEASE` 及本次版本一致）：
+   - **`RELEASE` 配置区**：`version`、`winFileName`、`macFileName`、`winDownloadUrl`、`macDownloadUrl` 均为本次 `<X.Y.Z>`，文件名与 Release 实际附件逐一对应。
+   - **按钮静态 `href` / `download`**：`/dl/v<X.Y.Z>/PodDesk_<X.Y.Z>_x64-setup.exe` 与 `/dl/v<X.Y.Z>/PodDesk_<X.Y.Z>_aarch64.dmg`，`download` 属性名须与 `RELEASE.winFileName` / `RELEASE.macFileName` 完全相同。
+   - **ghfast.top 镜像**：须为 `https://ghfast.top/` 直接拼接完整 GitHub 原链，版本段与文件名不得缺 `v`、不得重复前缀。
+   - **GitHub 原链**：须为 `https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v<X.Y.Z>/PodDesk_<X.Y.Z>_…`。
+   - **Windows / macOS 大小标签**：`RELEASE.winSizeLabel` 与 `RELEASE.macSizeLabel` 要和页面静态兜底文案一致，且与 Release 附件实际体积相符（`version:check` 不校验体积，只能人工比对）。
+
+   然后执行本地全量校验：
    ```bash
    npm run version:check
    npm run test && npm run build
    cargo test --manifest-path server/Cargo.toml
+   ```
+
+   发版前（打 `v<X.Y.Z>` 标签前）再跑一次带标签校验，把 5 处版本与官网静态链接一起对齐到即将发布的标签：
+   ```bash
+   npm run version:check -- --tag v<X.Y.Z>
    ```
 3. **合入 `main` 等体检绿灯**：提交变更并推至 `main`（或经 PR 合并），确认 `CI` 全绿。
 4. **打标签触发云端双端出包**：
@@ -52,7 +64,10 @@
    git push origin v<X.Y.Z>
    ```
    `release.yml` 会先校验 `--tag v<X.Y.Z>` 与全仓 5 处版本一致，再在 `windows-latest` 与 `macos-26` 并行打包 `.exe` 与 `.dmg`，最终自动创建带 `SHA256SUMS.txt` 的 **GitHub Release 草稿（Pre-release）**。
-5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.captainxq.me/` 核验双端下载按钮均可正常触发下载。
+5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.captainxq.me/` 实地点一遍双端下载：
+   - **主下载按钮**：Windows 与 macOS 各点一次，确认拉起 `PodDesk_<X.Y.Z>_x64-setup.exe` / `PodDesk_<X.Y.Z>_aarch64.dmg`，文件名与版本号对得上。
+   - **备用通道**：展开下载提示后分别点「备用国内镜像」（`ghfast.top`）与「GitHub 原链」，两者都能正常开始下载。
+   - **静态兜底**：页面显示的版本号与 Windows / macOS 大小标签须与本次 Release 一致；任一不符先回改 `website/index.html` 后重新验收，再对外宣布上架。
 
 ---
 
