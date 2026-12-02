@@ -43,6 +43,10 @@ pub struct Episode {
     pub touched_at: Option<i64>,
     #[serde(default)]
     pub completed: bool,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub starred_at: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

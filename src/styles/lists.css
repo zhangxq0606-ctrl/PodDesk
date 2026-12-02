@@ -378,6 +378,18 @@
   transition: opacity 0.12s;
 }
 
+.row-star-btn {
+  color: var(--accent-text);
+  opacity: 0.78;
+  transition: opacity 0.12s var(--ease), color 0.12s var(--ease), background 0.12s var(--ease);
+}
+
+.ep-item-row:hover .row-star-btn,
+.ep-item-row:focus-within .row-star-btn,
+.row-star-btn:focus-visible {
+  opacity: 1;
+}
+
 .ep-item-row:hover .row-del-btn,
 .ep-item-row:focus-within .row-del-btn {
   opacity: 1;

@@ -193,6 +193,18 @@
   cursor: default;
 }
 
+.round-btn.is-starred {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.round-btn.is-starred:hover:not(:disabled) {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--line));
+}
+
 .link-btn {
   display: inline-flex;
   align-items: center;

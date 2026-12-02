@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveTitleDisplayMode } from "../../store";
 import { isMostlyChineseText, isPureTransliteration, resolveEpisodeTitleDisplay, shouldTranslateTitle } from "../zh";
 
 describe("foreign title translation filters", () => {
@@ -19,12 +20,15 @@ describe("foreign title translation filters", () => {
     expect(isPureTransliteration("Lex Fridman 播客精选")).toBe(false);
   });
 
-  it("orders episode titles cleanly for zh-first, orig-first, and orig-only modes", () => {
+  it("displays episode titles in a single language for zh-only and orig-only modes", () => {
     const orig = "Scaling Laws in Practice";
     const zh = "实践中的缩放定律";
-    expect(resolveEpisodeTitleDisplay(orig, zh, "zh-first")).toEqual({ primary: zh, secondary: orig });
-    expect(resolveEpisodeTitleDisplay(orig, zh, "orig-first")).toEqual({ primary: orig, secondary: zh });
+    expect(resolveEpisodeTitleDisplay(orig, zh, "zh-only")).toEqual({ primary: zh });
     expect(resolveEpisodeTitleDisplay(orig, zh, "orig-only")).toEqual({ primary: orig });
-    expect(resolveEpisodeTitleDisplay(orig, undefined, "zh-first")).toEqual({ primary: orig });
+    expect(resolveEpisodeTitleDisplay(orig, undefined, "zh-only")).toEqual({ primary: orig });
+    expect(resolveTitleDisplayMode({ titleDisplayMode: "zh-first" })).toBe("zh-only");
+    expect(resolveTitleDisplayMode({ titleDisplayMode: "orig-first" })).toBe("orig-only");
+    expect(resolveTitleDisplayMode({ autoTranslateTitles: false })).toBe("orig-only");
+    expect(resolveTitleDisplayMode({})).toBe("zh-only");
   });
 });

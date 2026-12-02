@@ -29,6 +29,7 @@ pub struct Track {
     pub auto: bool,
 }
 
+#[derive(Clone)]
 pub struct VideoInfo {
     pub title: String,
     pub author: String,
@@ -37,6 +38,7 @@ pub struct VideoInfo {
     pub description: String,
     pub tracks: Vec<Track>,
     pub original_language: Option<String>,
+    pub player_ok: bool,
 }
 
 pub fn parse_youtube_date(s: &str) -> Option<i64> {
@@ -179,6 +181,7 @@ fn video_info_from_player(player: &Value) -> VideoInfo {
         description: d["shortDescription"].as_str().unwrap_or("").to_string(),
         tracks: tracks_of(player),
         original_language: original_language(player),
+        player_ok: playability_error(player).is_none(),
     }
 }
 
@@ -259,6 +262,7 @@ pub fn parse_watch_html(html: &str) -> Option<VideoInfo> {
         description,
         tracks: vec![],
         original_language: None,
+        player_ok: false,
     })
 }
 
@@ -273,6 +277,7 @@ pub fn parse_oembed(v: &Value) -> Option<VideoInfo> {
         description: String::new(),
         tracks: vec![],
         original_language: None,
+        player_ok: false,
     })
 }
 
@@ -325,7 +330,7 @@ pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
             }
             return Ok(info);
         }
-        if fallback.is_none() && !info.title.is_empty() {
+        if !info.title.is_empty() && (fallback.is_none() || (!fallback.as_ref().unwrap().player_ok && info.player_ok)) {
             fallback = Some(info);
         }
     }
@@ -427,19 +432,174 @@ pub fn align(orig: &[Segment], other: &[Segment]) -> Vec<Option<String>> {
     out
 }
 
-pub async fn fetch_track(track: &Track) -> Result<Vec<Segment>> {
-    let base = regex::Regex::new(r"&fmt=[^&]*").unwrap().replace_all(&track.base_url, "").to_string();
-    for url in [format!("{base}&fmt=json3"), base.clone()] {
-        if let Ok(r) = net::client().get(&url).send().await {
-            if let Ok(body) = r.text().await {
-                let segs = transcript::parse_youtube(&body);
-                if !segs.is_empty() {
-                    return Ok(segs);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TrackFetchError {
+    RateLimited,
+    AuthRequired(u16),
+    HttpStatus(u16),
+    EmptyBody,
+    Network(String),
+}
+
+impl TrackFetchError {
+    fn is_retryable_with_cookie(&self) -> bool {
+        matches!(self, Self::RateLimited | Self::AuthRequired(_) | Self::EmptyBody)
+    }
+
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::RateLimited | Self::Network(_) => true,
+            Self::HttpStatus(code) => *code >= 500,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn into_user_error(&self, tried_cookie: bool, yt_login_supported: bool) -> anyhow::Error {
+        match self {
+            Self::RateLimited => {
+                if tried_cookie {
+                    anyhow!("YouTube 字幕请求被限流（HTTP 429，当前代理节点可能被限制，请切换代理节点后重试）")
+                } else if yt_login_supported {
+                    anyhow!("YouTube 字幕请求被限流（HTTP 429，当前代理节点可能被限制，可切换代理节点或登录 YouTube / 导入 cookies.txt 后重试）")
+                } else {
+                    anyhow!("YouTube 字幕请求被限流（HTTP 429，当前代理节点可能被限制，可切换代理节点或在设置导入 cookies.txt 后重试）")
                 }
+            }
+            Self::AuthRequired(code) => {
+                if tried_cookie {
+                    anyhow!("YouTube 拒绝下载字幕（HTTP {code}），请重新登录 YouTube、更新 cookies.txt 或切换代理节点")
+                } else {
+                    anyhow!("YouTube 拒绝下载字幕（HTTP {code}），请登录 YouTube、导入 cookies.txt 或切换代理节点后重试")
+                }
+            }
+            Self::HttpStatus(code) => anyhow!("YouTube 字幕下载失败（HTTP {code}）"),
+            Self::EmptyBody => anyhow!("YouTube 返回了空的字幕内容，可能是当前节点受限或字幕格式不支持"),
+            Self::Network(msg) => anyhow!("{msg}"),
+        }
+    }
+}
+
+pub(crate) fn parse_track_body(body: &str) -> Vec<Segment> {
+    let segs = transcript::parse_youtube(body);
+    if !segs.is_empty() {
+        return segs;
+    }
+    if body.contains("-->") {
+        return transcript::parse_cues(body);
+    }
+    Vec::new()
+}
+
+pub fn resolve_cookie_header(data: &std::path::Path, yt_login: Option<&dyn crate::YtLoginBridge>) -> Option<String> {
+    if let Some(bridge) = yt_login {
+        if let Some(jar) = bridge.export_cookie_jar() {
+            if let Some(header) = net::cookie_header_from_netscape(&jar, &["youtube.com"]) {
+                return Some(header);
             }
         }
     }
-    Err(anyhow!("字幕下载失败"))
+    let path = crate::asr::ytdlp::cookies_path(data);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| net::cookie_header_from_netscape(&raw, &["youtube.com"]))
+}
+
+fn candidate_track_urls(track: &Track) -> Vec<String> {
+    let base = regex::Regex::new(r"&fmt=[^&]*")
+        .unwrap()
+        .replace_all(&track.base_url, "")
+        .to_string();
+    let mut urls = Vec::with_capacity(3);
+    for cand in [format!("{base}&fmt=json3"), track.base_url.clone(), base] {
+        if !cand.trim().is_empty() && !urls.contains(&cand) {
+            urls.push(cand);
+        }
+    }
+    urls
+}
+
+async fn fetch_track_once(url: &str, cookie: Option<&str>) -> std::result::Result<Vec<Segment>, TrackFetchError> {
+    let mut req = net::client().get(url).timeout(Duration::from_secs(15));
+    if let Some(ck) = cookie {
+        req = req.header("Cookie", ck);
+    }
+    let res = match req.send().await {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            return Err(TrackFetchError::Network("下载 YouTube 字幕超时，请检查网络或代理".into()));
+        }
+        Err(e) => return Err(TrackFetchError::Network(net::describe(e).to_string())),
+    };
+    let status = res.status();
+    let code = status.as_u16();
+    if code == 429 {
+        return Err(TrackFetchError::RateLimited);
+    }
+    if code == 401 || code == 403 {
+        return Err(TrackFetchError::AuthRequired(code));
+    }
+    if !status.is_success() {
+        return Err(TrackFetchError::HttpStatus(code));
+    }
+    let body = res
+        .text()
+        .await
+        .map_err(|e| TrackFetchError::Network(net::describe(e).to_string()))?;
+    let segs = parse_track_body(&body);
+    if segs.is_empty() {
+        return Err(TrackFetchError::EmptyBody);
+    }
+    Ok(segs)
+}
+
+async fn fetch_track_attempt(track: &Track, cookie: Option<&str>) -> std::result::Result<Vec<Segment>, TrackFetchError> {
+    let urls = candidate_track_urls(track);
+    let mut last_err = TrackFetchError::EmptyBody;
+    for (idx, url) in urls.iter().enumerate() {
+        let mut res = fetch_track_once(url, cookie).await;
+        if idx == 0 {
+            if let Err(ref e) = res {
+                if e.is_transient() {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    res = fetch_track_once(url, cookie).await;
+                }
+            }
+        }
+        match res {
+            Ok(segs) => return Ok(segs),
+            Err(e @ (TrackFetchError::RateLimited | TrackFetchError::AuthRequired(_))) => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+#[allow(dead_code)]
+pub async fn fetch_track(track: &Track) -> Result<Vec<Segment>> {
+    fetch_track_attempt(track, None)
+        .await
+        .map_err(|e| e.into_user_error(false, false))
+}
+
+pub async fn fetch_track_with_fallback(
+    track: &Track,
+    data: &std::path::Path,
+    yt_login: Option<&dyn crate::YtLoginBridge>,
+) -> Result<Vec<Segment>> {
+    let yt_login_supported = yt_login.is_some();
+    match fetch_track_attempt(track, None).await {
+        Ok(segs) => Ok(segs),
+        Err(first_err) => {
+            if first_err.is_retryable_with_cookie() {
+                if let Some(cookie) = resolve_cookie_header(data, yt_login) {
+                    return fetch_track_attempt(track, Some(&cookie))
+                        .await
+                        .map_err(|e| e.into_user_error(true, yt_login_supported));
+                }
+            }
+            Err(first_err.into_user_error(false, yt_login_supported))
+        }
+    }
 }
 
 // ---- channel / playlist page parsing & continuation --------------------------------------------
@@ -1175,6 +1335,43 @@ mod tests {
         let oembed = parse_oembed(&json!({"title": "Sample", "author_name": "Ch"})).unwrap();
         assert_eq!(oembed.title, "Sample");
         assert_eq!(oembed.author, "Ch");
+        assert!(!oembed.player_ok);
         assert!(parse_oembed(&json!({"title": ""})).is_none());
+    }
+
+    #[test]
+    fn parses_vtt_fallback_formats_errors_and_reads_youtube_cookies() {
+        let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello from VTT";
+        let segs = parse_track_body(vtt);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "Hello from VTT");
+        assert!(parse_track_body("<html>429 Too Many Requests</html>").is_empty());
+
+        let msg_no_ck = TrackFetchError::RateLimited.into_user_error(false, true).to_string();
+        assert!(msg_no_ck.contains("429") && msg_no_ck.contains("登录 YouTube"));
+        let msg_tried_ck = TrackFetchError::RateLimited.into_user_error(true, true).to_string();
+        assert!(msg_tried_ck.contains("429") && msg_tried_ck.contains("切换代理节点"));
+        let msg_auth = TrackFetchError::AuthRequired(403).into_user_error(false, true).to_string();
+        assert!(msg_auth.contains("403"));
+
+        let track = Track {
+            base_url: "https://www.youtube.com/api/timedtext?v=abc&fmt=vtt".into(),
+            language: "en".into(),
+            auto: false,
+        };
+        let urls = candidate_track_urls(&track);
+        assert_eq!(urls[0], "https://www.youtube.com/api/timedtext?v=abc&fmt=json3");
+        assert_eq!(urls[1], "https://www.youtube.com/api/timedtext?v=abc&fmt=vtt");
+
+        let dir = std::env::temp_dir().join(format!("pdesk-ytck-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            crate::asr::ytdlp::cookies_path(&dir),
+            "# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tbili\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tyt123\n.www.youtube.com\tTRUE\t/\tFALSE\t0\tPREF\tf6=400\n",
+        )
+        .unwrap();
+        let hdr = resolve_cookie_header(&dir, None).unwrap();
+        assert_eq!(hdr, "LOGIN_INFO=yt123; PREF=f6=400");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

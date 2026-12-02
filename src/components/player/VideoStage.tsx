@@ -27,6 +27,7 @@ function SubtitleOverlay({ ep }: { ep: Episode }) {
   const items = useJobs((s) => s.translations[ep.id]?.items);
   const time = useStore((s) => (s.current?.id === ep.id ? s.time : 0));
   const mode = useStore((s) => s.prefs.subtitleMode);
+  const subtitleOrder = useStore((s) => s.prefs.subtitleOrder);
   if (mode === "off" || !transcript || !transcript.segments.length) return null;
   const idx = activeSegIndex(transcript.segments, time);
   const seg = transcript.segments[idx];
@@ -34,11 +35,23 @@ function SubtitleOverlay({ ep }: { ep: Episode }) {
   const zh = items?.[idx]?.trim();
   const progress = Math.min(1, Math.max(0, (time - seg.start) / Math.max(0.5, seg.end - seg.start)));
   const cjk = /[\u4e00-\u9fff]/.test(seg.text);
+  const showZh = Boolean(zh && mode !== "original");
+  const showOrig = mode !== "translation" || !zh;
+  const origFirst = subtitleOrder === "orig-first";
   return (
     <div className="subtitle-overlay notranslate" translate="no">
       <div className="sub-box">
-        {zh && mode !== "original" && <p className="sub-zh">{pieceAt(zh, true, progress)}</p>}
-        {(mode !== "translation" || !zh) && <p className="sub-orig">{pieceAt(seg.text, cjk, progress)}</p>}
+        {origFirst ? (
+          <>
+            {showOrig && <p className="sub-zh">{pieceAt(seg.text, cjk, progress)}</p>}
+            {showZh && <p className={showOrig ? "sub-orig" : "sub-zh"}>{pieceAt(zh!, true, progress)}</p>}
+          </>
+        ) : (
+          <>
+            {showZh && <p className="sub-zh">{pieceAt(zh!, true, progress)}</p>}
+            {showOrig && <p className={showZh ? "sub-orig" : "sub-zh"}>{pieceAt(seg.text, cjk, progress)}</p>}
+          </>
+        )}
       </div>
     </div>
   );

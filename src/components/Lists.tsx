@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
+  Bookmark,
   Check,
   CheckCheck,
   CheckCircle2,
@@ -51,6 +52,7 @@ const EpisodeRow = memo(function EpisodeRow({
   showShow,
   useTouched,
   allowDelete,
+  allowUnstar,
   onDelete,
   selectMode,
   selected,
@@ -60,6 +62,7 @@ const EpisodeRow = memo(function EpisodeRow({
   showShow: boolean;
   useTouched?: boolean;
   allowDelete?: boolean;
+  allowUnstar?: boolean;
   onDelete?: (ep: Episode) => void;
   selectMode?: boolean;
   selected?: boolean;
@@ -67,6 +70,7 @@ const EpisodeRow = memo(function EpisodeRow({
 }) {
   const openEpisode = useStore((s) => s.openEpisode);
   const toggleEpisodeCompleted = useStore((s) => s.toggleEpisodeCompleted);
+  const toggleEpisodeStarred = useStore((s) => s.toggleEpisodeStarred);
   const isPlaying = useStore((s) => s.playing && s.current?.id === ep.id);
   const titleDisplay = useEpisodeTitleDisplay(ep.title);
   const done = isEpisodeDone(ep);
@@ -177,6 +181,20 @@ const EpisodeRow = memo(function EpisodeRow({
 
       {!selectMode && (
         <div className="row-ops">
+          {allowUnstar && (
+            <button
+              type="button"
+              className="icon-btn sm row-star-btn"
+              title="取消收藏"
+              aria-label="取消收藏"
+              onClick={(e) => {
+                e.stopPropagation();
+                void toggleEpisodeStarred(ep, false);
+              }}
+            >
+              <Bookmark size={14} fill="currentColor" />
+            </button>
+          )}
           <button
             type="button"
             className={`icon-btn sm row-check-btn ${done ? "done" : ""}`}
@@ -1109,6 +1127,111 @@ export function ShowView({ id }: { id: string }) {
         {show.kind === "podcast" && episodes && episodes.length >= 300 && (
           <div className="load-more-bar">
             <span className="muted small">RSS 订阅单次最多导入最新 300 集</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function StarredView() {
+  const { starredEpisodes, deleteEpisode } = useStore(
+    useShallow((s) => ({
+      starredEpisodes: s.starredEpisodes,
+      deleteEpisode: s.deleteEpisode,
+    })),
+  );
+  const [filter, setFilter] = useState("");
+  const pageRef = useRef<HTMLDivElement>(null);
+  const restoredRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (restoredRef.current) return;
+    const el = pageRef.current;
+    if (!el) return;
+    restoredRef.current = true;
+    el.scrollTop = readScroll("starred");
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return starredEpisodes;
+    return starredEpisodes.filter((e) => {
+      const zhTitle = getCachedTitleZh(e.title)?.toLowerCase();
+      const showTitle = e.showTitle?.toLowerCase();
+      return (
+        e.title.toLowerCase().includes(q) ||
+        (!!zhTitle && zhTitle.includes(q)) ||
+        (!!showTitle && showTitle.includes(q))
+      );
+    });
+  }, [starredEpisodes, filter]);
+
+  const handleDelete = (ep: Episode) => {
+    void ask({
+      title: `删除单集「${ep.title}」？`,
+      message: "会删除该集已保存的字幕、译文、问答记录与上传的本地媒体文件。",
+      ok: "删除",
+      danger: true,
+    }).then((yes) => {
+      if (yes) {
+        clearEpisodeJobs(ep.id);
+        void deleteEpisode(ep.id);
+      }
+    });
+  };
+
+  if (starredEpisodes.length === 0) {
+    return (
+      <div className="page">
+        <div className="welcome-card">
+          <Bookmark size={28} />
+          <h1>收藏内容</h1>
+          <p className="muted">还没有收藏的单集。在单集页右上角点击书签即可收藏，方便随时回来重温。</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page" ref={pageRef} onScroll={(e) => saveScroll("starred", e.currentTarget.scrollTop)}>
+      <div className="page-inner">
+        <header className="home-head">
+          <h1 className="home-title">收藏内容</h1>
+          <span className="home-count">{starredEpisodes.length} 集</span>
+          <span className="spacer" />
+          <div className="search-inline">
+            <Search size={13} />
+            <input
+              value={filter}
+              placeholder="筛选收藏的单集或频道..."
+              spellCheck={false}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            {filter && (
+              <button type="button" className="icon-btn sm" aria-label="清除过滤" onClick={() => setFilter("")}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </header>
+
+        {filtered.length === 0 ? (
+          <p className="muted small" style={{ paddingTop: 12 }}>
+            没有匹配「{filter.trim()}」的收藏单集。
+          </p>
+        ) : (
+          <div className="ep-feed">
+            {filtered.map((ep) => (
+              <EpisodeRow
+                key={ep.id}
+                ep={ep}
+                showShow
+                allowUnstar
+                allowDelete
+                onDelete={handleDelete}
+              />
+            ))}
           </div>
         )}
       </div>

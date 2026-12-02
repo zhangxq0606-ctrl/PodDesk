@@ -3,12 +3,12 @@ lifecycle: bootstrap
 foundation: pending
 active_goal: null
 work_status: active
-last_verified: 2026-11-27
+last_verified: 2026-12-02
 ---
 
 # 当前里程碑
 
-`v0.3.1` 已完成全仓升版与本地校验，准备打标签触发双端发版流水线；上一版 `v0.3.0` 已公开为 GitHub Pre-release（`2026-11-26 15:08 UTC`），`v0.2.4` 已完成双端真机验收；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。
+`v0.4.0` 已完成单集收藏、收听统计、工作区化 6 分类设置（含双语顺序、卡片式更新日志与浅色柔纸层级精修）、YouTube 字幕限流兜底及全仓升版校验，准备推送 `main` 待 CI 全绿后打标签发布；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 # 已验证能力
 
@@ -36,7 +36,7 @@ last_verified: 2026-11-27
 # 已知技术债
 
 - [package-lock.json](../package-lock.json) 内保留 `registry.npmmirror.com` 解析地址以适配国内无代理环境（GitHub Actions 海外三路实测直连通过；若未来遇限流或面向广泛海外协作时再以官方源重生成）。
-- [db.rs](../server/src/db.rs) 中预留给二期统计/展示的 `show_notes`、`set_audio_url`、`log_listen`、`listens_since` 暂标 `#[allow(dead_code)]`。
+- [db.rs](../server/src/db.rs) 中预留给二期展示的 `show_notes`、`set_audio_url` 暂标 `#[allow(dead_code)]`（`log_listen`、`listens_since` 已于 2026-12-02 启用）。
 - 长播客批量翻译仍绑定浏览器页签生命周期（关闭窗口会中断当前批量翻译），留作二期按需下沉 Rust 后台队列的演进边界。
 
 # 下一步
@@ -44,6 +44,17 @@ last_verified: 2026-11-27
 已收口二期非必要极客增强项，下一步在「AI 知识沉淀与 Markdown / Obsidian 导出」与「轻量本地 MCP Server」之间明确优先级并展开方案设计；下一次发版前继续统一用 `npm run version:sync` 升版并同步 [CHANGELOG.md](../CHANGELOG.md)。
 
 # 最近完成
+
+- **2026-12-02（单集收藏、收听统计、工作区化 6 分类设置、双语顺序与关于/更新日志）**：
+  - 后端收藏与收听心跳底座：在 [model.rs](../server/src/model.rs)、[db.rs](../server/src/db.rs) 与 [episodes.rs](../server/src/routes/episodes.rs) 新增 `episodes.starred` / `starred_at` 增量迁移与退订保留保护，激活 `listens` 收听记录与 `desk_stats`，新增 `GET /api/episodes/starred`、`POST /api/episodes/{id}/star`、`POST /api/episodes/{id}/listen` 与 `GET /api/stats/listens`。
+  - 收藏内容与收听统计页：新增墙钟收听心跳聚合（[listen.ts](../src/lib/listen.ts)）与纯统计计算（[stats.ts](../src/lib/stats.ts)）；单集页顶栏以收藏钮替代简介弹窗（保留 `notes` 静默供 AI 上下文使用），左侧导航调整为「首页与最近 → 收藏内容 → 收听统计 → 导入本地内容」；落地无框纸感「收听统计」主视图（[StatsView.tsx](../src/components/StatsView.tsx)、[stats.css](../src/styles/stats.css)），默认展示近 7 天，含每日足迹与 24 小时平滑收听节律曲线。
+  - 工作区化设置与双语顺序：将设置改为保留主侧栏与顶栏的工作区主视图（`view.kind === "settings"`，[SettingsModal.tsx](../src/components/SettingsModal.tsx)、[settings.css](../src/styles/settings.css)），重排为 6 分类（外观 / 字幕与阅读 / AI 模型 / 语音识别 / 网络与账号 / 关于）；取消全局快捷键展示、音频预告开关与问答字号调节（移除旧 `ReadingSettingsSection.tsx`），新增独立 [SubtitleSettingsSection.tsx](../src/components/settings/SubtitleSettingsSection.tsx) 支持双语上下顺序（中文在上 / 原文在上，同步生效于文字稿、音频提词与视频画内字幕）、字幕字号与单语标题显示；重构 [AsrSettingsSection.tsx](../src/components/settings/AsrSettingsSection.tsx)、[AiSettingsSection.tsx](../src/components/settings/AiSettingsSection.tsx)、[NetworkSettingsSection.tsx](../src/components/settings/NetworkSettingsSection.tsx) 与 [AboutSettingsSection.tsx](../src/components/settings/AboutSettingsSection.tsx)（直读 `CHANGELOG.md` 卡片式更新日志弹窗与重看开屏入口）；同步更新产品气质定位为「优雅、高效的长内容工作台」（[PROJECT.md](PROJECT.md)、[DESIGN_SYSTEM.md](DESIGN_SYSTEM.md)）及 [ARCHITECTURE.md](ARCHITECTURE.md)。
+  - 校验状态：`npm run typecheck`、`npm run test`（12 文件 47 用例）、`npm run build`（Vite 6，`LAB_HITS=0`）、`cargo test --manifest-path server/Cargo.toml`（85 passed, 1 ignored）与 `cargo check --manifest-path desktop/Cargo.toml` 全部通过；图形界面实机视觉与交互验收待船长确认。
+
+- **2026-12-02（YouTube 字幕限流透传与遇阻凭证兜底、单语标题显示）**：
+  - 字幕防吞错与兜底：重构 [youtube.rs](../server/src/youtube.rs) `fetch_track_with_fallback` 与 [net.rs](../server/src/net.rs) `cookie_header_from_netscape`，透传 `429`/`401`/`403`/空体等真实失败原因并加入短退避重试与 VTT/SRT 回退，遇阻时自动使用桌面 YouTube 登录态或 `cookies.txt` 重试；同步修复 [episodes.rs](../server/src/routes/episodes.rs) `merge_youtube_video_info` 在非完整播放器结果下吞并 `yt-dlp` 报错的问题，并在 [OfficialErrorActions.tsx](../src/components/OfficialErrorActions.tsx)（接入 [TranscriptPanel.tsx](../src/components/TranscriptPanel.tsx) 与 [GuidePanel.tsx](../src/components/chat/GuidePanel.tsx)）补充「登录 YouTube / 网络诊断」快捷入口。
+  - 纯单语单集标题：将 [store.ts](../src/store.ts)、[zh.ts](../src/lib/zh.ts) 与 [ReadingSettingsSection.tsx](../src/components/settings/ReadingSettingsSection.tsx) 的外文单集标题显示模式收口为「仅中文（默认）/ 仅原文」，自动兼容迁移旧版偏好并更新 [zh.test.ts](../src/lib/__tests__/zh.test.ts)。
+  - 校验状态：`npm run typecheck`、`npm run test`（10 文件 43 用例）、`npm run build`、`npm run version:check`、`cargo test --manifest-path server/Cargo.toml`（85 passed, 1 ignored）与 `cargo test --manifest-path desktop/Cargo.toml`（2 passed）全部通过；桌面端实机预览及限流节点下的交互验收待船长确认。
 
 - **2026-11-30（`v0.3.2`：应用内无代理更新、多级兜底与声场开屏防白屏）**：
   - 安装防占用与音频播放回退：新增 Windows NSIS 安装前句柄等待钩子（[installer-hooks.nsh](../desktop/windows/installer-hooks.nsh)、[tauri.windows.conf.json](../desktop/tauri.windows.conf.json)），避免更新覆写瞬间因安全软件/Restart Manager 短暂占锁报仍在运行；新增 `GET /api/episodes/{id}/audio-stream`（[episodes.rs](../server/src/routes/episodes.rs)、[mod.rs](../server/src/routes/mod.rs)、[net.rs](../server/src/net.rs)），在远端播客直连异常时由 [AudioEngine.tsx](../src/components/player/AudioEngine.tsx) 保留当前进度与播放意图并切换本地代理/直连双通道 `Range` 透传回退。

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Bookmark,
   Captions,
   ExternalLink,
   FileText,
@@ -8,13 +9,11 @@ import {
   PanelRightOpen,
   ScrollText,
   Trash2,
-  X,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { translateTextsWithAi } from "../lib/ai";
 import { api, type Episode } from "../lib/api";
 import { ask } from "../lib/confirm";
-import { formatDuration, formatPublishDate, notesText, parseClock } from "../lib/format";
+import { formatDuration, formatPublishDate } from "../lib/format";
 import { clearEpisodeJobs, loadEpisodeTranscript, useJobs } from "../lib/jobs";
 import {
   defaultAudioPanelWidth,
@@ -38,112 +37,6 @@ import { TranscriptPanel } from "./TranscriptPanel";
 
 type RightTab = "guide" | "transcript" | "chat";
 
-function withStamps(text: string, onSeek: (sec: number) => void): ReactNode[] {
-  return text.split(/(https?:\/\/[^\s<>"'）)】]+|\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/g).map((part, i) => {
-    if (i % 2 === 0) return part;
-    if (/^https?:/.test(part)) {
-      return (
-        <a key={i} href={part} className="notes-link" target="_blank" rel="noreferrer">
-          {part.replace(/^https?:\/\/(www\.)?/, "").slice(0, 60)}
-        </a>
-      );
-    }
-    const sec = parseClock(part);
-    if (sec == null) return part;
-    return (
-      <button key={i} type="button" className="stamp" title={`跳转到 ${part}`} onClick={() => onSeek(sec)}>
-        {part}
-      </button>
-    );
-  });
-}
-
-function ShowNotesModal({ ep, text, onClose }: { ep: Episode; text: string; onClose: () => void }) {
-  const seekToEpisode = useStore((s) => s.seekToEpisode);
-  const [zhParas, setZhParas] = useState<string[] | null>(null);
-  const [showOrig, setShowOrig] = useState(false);
-  const [translating, setTranslating] = useState(false);
-
-  const paras = text
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const isZhAlready = /[\u4e00-\u9fff]/.test(text.slice(0, 120));
-
-  useEffect(() => {
-    setZhParas(null);
-    setShowOrig(false);
-    setTranslating(false);
-  }, [ep.id]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
-
-  const handleTranslateNotes = async () => {
-    if (zhParas) {
-      setShowOrig((v) => !v);
-      return;
-    }
-    if (translating) return;
-    const store = useStore.getState();
-    const provider = store.getTranslateProvider();
-    if (!provider || !store.isProviderReady(provider)) {
-      store.notify("请先在设置中配置或验证可用 AI 模型", false, {
-        label: "去设置",
-        run: () => store.openSettings("ai", provider?.id),
-      });
-      return;
-    }
-    setTranslating(true);
-    try {
-      const items = await translateTextsWithAi(provider, paras.slice(0, 30));
-      setZhParas(items);
-      setShowOrig(false);
-    } catch (err) {
-      store.notify(err instanceof Error ? err.message : "简介翻译失败", false);
-    } finally {
-      setTranslating(false);
-    }
-  };
-
-  const shown = !isZhAlready && !showOrig && zhParas?.length ? zhParas : paras;
-
-  return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal notes-modal" role="dialog" aria-modal="true" aria-label="本集简介">
-        <div className="modal-head">
-          <h3>本集简介（Show Notes）</h3>
-          <div className="row-tight">
-            {!isZhAlready && (
-              <button type="button" className="btn sm ghost" onClick={() => void handleTranslateNotes()}>
-                {translating ? "翻译中…" : zhParas ? (showOrig ? "看中文" : "看原文") : "翻译简介"}
-              </button>
-            )}
-            <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-        <div className="modal-body">
-          <div className="notes-body">
-            {shown.map((p, i) => (
-              <p key={i}>{withStamps(p, (sec) => seekToEpisode(ep, sec))}</p>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function extractSingleAuthor(ep: Episode): string | null {
   if (ep.showId !== "single" || !ep.videoId || !ep.notes) return null;
   const first = ep.notes.split("\n\n")[0]?.trim() ?? "";
@@ -158,11 +51,12 @@ function renderRightPane(kind: RightTab, ep: Episode) {
 }
 
 export function EpisodeView({ id }: { id: string }) {
-  const { cached, load, deleteEpisode } = useStore(
+  const { cached, load, deleteEpisode, toggleEpisodeStarred } = useStore(
     useShallow((s) => ({
       cached: s.episodeCache[id],
       load: s.load,
       deleteEpisode: s.deleteEpisode,
+      toggleEpisodeStarred: s.toggleEpisodeStarred,
     })),
   );
   const { panel, audioPanel, audioTabs, videoTabs, panelOpen, splitRatio, put } = useLayout(
@@ -180,7 +74,6 @@ export function EpisodeView({ id }: { id: string }) {
 
   const [ep, setEp] = useState<Episode | null>(cached ?? null);
   const [preferAudio, setPreferAudio] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsHudOpen, setFsHudOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement>(null);
@@ -188,7 +81,6 @@ export function EpisodeView({ id }: { id: string }) {
   const fsHideTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    setNotesOpen(false);
     setPreferAudio(false);
   }, [id]);
 
@@ -291,7 +183,7 @@ export function EpisodeView({ id }: { id: string }) {
     );
   }
 
-  const notes = notesText(ep.notes);
+  const isStarred = !!(cached?.starred ?? ep.starred);
   const hasVideo = !!(ep.videoId || isVideoMediaUrl(ep.audioUrl));
   const hasBothSources = !!(ep.videoId && ep.audioUrl && !isVideoMediaUrl(ep.audioUrl));
   const showVideo = hasVideo && !(hasBothSources && preferAudio);
@@ -414,17 +306,16 @@ export function EpisodeView({ id }: { id: string }) {
               </div>
 
               <div className="row-tight">
-                {notes && (
-                  <button
-                    type="button"
-                    className="round-btn"
-                    title="查看本集简介 (Show Notes)"
-                    aria-label="查看本集简介"
-                    onClick={() => setNotesOpen(true)}
-                  >
-                    <FileText size={15} />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`round-btn ${isStarred ? "is-starred" : ""}`}
+                  title={isStarred ? "取消收藏" : "收藏这一集"}
+                  aria-label={isStarred ? "取消收藏" : "收藏这一集"}
+                  aria-pressed={isStarred}
+                  onClick={() => void toggleEpisodeStarred({ ...ep, starred: isStarred }, !isStarred)}
+                >
+                  <Bookmark size={15} fill={isStarred ? "currentColor" : "none"} />
+                </button>
                 {origHref && (
                   <a
                     className="round-btn"
@@ -531,8 +422,6 @@ export function EpisodeView({ id }: { id: string }) {
             {!showVideo && <EpisodeOverviewCard ep={ep} showEmptyCta />}
           </section>
         </div>
-
-        {notesOpen && notes && <ShowNotesModal ep={ep} text={notes} onClose={() => setNotesOpen(false)} />}
 
         {panelOpen && (
           <Splitter

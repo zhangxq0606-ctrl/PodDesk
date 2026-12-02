@@ -21,7 +21,7 @@ pub fn open(path: &Path) -> Result<Connection> {
             id TEXT PRIMARY KEY, show_id TEXT NOT NULL, guid TEXT NOT NULL, title TEXT NOT NULL,
             published INTEGER, duration REAL, audio_url TEXT, video_id TEXT, link TEXT, cover TEXT, notes TEXT,
             transcript_url TEXT, transcript_type TEXT, progress REAL NOT NULL DEFAULT 0, touched_at INTEGER,
-            completed INTEGER NOT NULL DEFAULT 0);
+            completed INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0, starred_at INTEGER);
         CREATE INDEX IF NOT EXISTS episodes_show ON episodes(show_id, published DESC);
         CREATE INDEX IF NOT EXISTS episodes_published ON episodes(published DESC);
         CREATE INDEX IF NOT EXISTS episodes_show_progress ON episodes(show_id, progress);
@@ -50,8 +50,15 @@ pub fn open(path: &Path) -> Result<Connection> {
              UPDATE episodes SET completed = 1 WHERE duration IS NOT NULL AND duration > 0 AND progress >= duration * 0.97;",
         )?;
     }
+    if !cols.iter().any(|c| c == "starred") {
+        conn.execute("ALTER TABLE episodes ADD COLUMN starred INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !cols.iter().any(|c| c == "starred_at") {
+        conn.execute("ALTER TABLE episodes ADD COLUMN starred_at INTEGER", [])?;
+    }
     conn.execute("CREATE INDEX IF NOT EXISTS episodes_touched ON episodes(touched_at DESC)", [])?;
     conn.execute("CREATE INDEX IF NOT EXISTS episodes_show_completed ON episodes(show_id, completed)", [])?;
+    conn.execute("CREATE INDEX IF NOT EXISTS episodes_starred ON episodes(starred, starred_at DESC)", [])?;
     Ok(conn)
 }
 
@@ -140,13 +147,16 @@ pub fn get_show(conn: &Connection, id: &str) -> Result<Option<Show>> {
 }
 
 pub fn delete_show(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM episodes WHERE show_id=?1 AND id NOT IN (SELECT episode_id FROM transcripts)", [id])?;
+    conn.execute(
+        "DELETE FROM episodes WHERE show_id=?1 AND starred=0 AND id NOT IN (SELECT episode_id FROM transcripts)",
+        [id],
+    )?;
     conn.execute("DELETE FROM shows WHERE id=?1", [id])?;
     Ok(())
 }
 
 const EPISODE_COLS: &str = "e.id,e.show_id,e.guid,e.title,e.published,e.duration,e.audio_url,e.video_id,e.link,e.cover,e.notes,e.transcript_url,e.transcript_type,e.progress,
-    EXISTS(SELECT 1 FROM transcripts t WHERE t.episode_id=e.id), s.title, e.touched_at, e.completed";
+    EXISTS(SELECT 1 FROM transcripts t WHERE t.episode_id=e.id), s.title, e.touched_at, e.completed, e.starred, e.starred_at";
 
 /// The same columns without show notes, which are large and lists don't show.
 fn list_cols() -> String { EPISODE_COLS.replacen("e.notes", "NULL", 1) }
@@ -165,6 +175,8 @@ fn episode_from(r: &rusqlite::Row) -> rusqlite::Result<Episode> {
         transcript_url: r.get(11)?, transcript_type: r.get(12)?, progress: r.get(13)?, has_transcript: r.get(14)?, show_title: r.get(15)?,
         touched_at: r.get(16)?,
         completed: r.get::<_, i64>(17).unwrap_or(0) != 0,
+        starred: r.get::<_, i64>(18).unwrap_or(0) != 0,
+        starred_at: r.get(19)?,
     })
 }
 
@@ -188,6 +200,18 @@ pub fn recent_episodes(conn: &Connection, limit: i64) -> Result<Vec<Episode>> {
         "SELECT {} FROM episodes e LEFT JOIN shows s ON s.id=e.show_id
          WHERE e.progress > 0 OR EXISTS(SELECT 1 FROM transcripts t WHERE t.episode_id=e.id) OR e.show_id='single' OR s.kind='single'
          ORDER BY COALESCE(e.touched_at, e.published, 0) DESC, e.rowid DESC LIMIT ?1",
+        list_cols()
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st.query_map(params![limit], |r| episode_from(r).map(|mut e| { e.notes = None; e }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn list_starred_episodes(conn: &Connection, limit: i64) -> Result<Vec<Episode>> {
+    let sql = format!(
+        "SELECT {} FROM episodes e LEFT JOIN shows s ON s.id=e.show_id
+         WHERE e.starred = 1
+         ORDER BY COALESCE(e.starred_at, e.touched_at, e.published, 0) DESC, e.rowid DESC LIMIT ?1",
         list_cols()
     );
     let mut st = conn.prepare(&sql)?;
@@ -297,6 +321,21 @@ pub fn set_completed(conn: &Connection, id: &str, completed: bool) -> Result<Opt
     } else {
         conn.execute("UPDATE episodes SET completed=0, touched_at=?2 WHERE id=?1", params![id, now])?;
     }
+    get_episode(conn, id)
+}
+
+pub fn set_starred(conn: &Connection, id: &str, starred: bool) -> Result<Option<Episode>> {
+    let exists: Option<i64> = conn
+        .query_row("SELECT 1 FROM episodes WHERE id=?1", [id], |r| r.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    let starred_at = if starred { Some(now_ms()) } else { None };
+    conn.execute(
+        "UPDATE episodes SET starred=?2, starred_at=?3 WHERE id=?1",
+        params![id, starred as i64, starred_at],
+    )?;
     get_episode(conn, id)
 }
 
@@ -413,8 +452,10 @@ pub fn tr_put(conn: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn log_listen(conn: &Connection, episode_id: &str, show_id: &str, seconds: f64, translated: bool) -> Result<()> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Ok(());
+    }
     let now = chrono::Local::now();
     conn.execute(
         "INSERT INTO listens(day,hour,episode_id,show_id,seconds,translated) VALUES(?1,?2,?3,?4,?5,?6)
@@ -424,19 +465,66 @@ pub fn log_listen(conn: &Connection, episode_id: &str, show_id: &str, seconds: f
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn listens_since(conn: &Connection, since: &str) -> Result<Vec<serde_json::Value>> {
     let mut st = conn.prepare(
         "SELECT l.day, l.hour, l.episode_id, l.show_id, l.seconds, l.translated, COALESCE(s.title,''), COALESCE(s.kind,''), COALESCE(s.cover,''), COALESCE(e.title,''), COALESCE(e.video_id,''),
-                COALESCE(e.duration,0), COALESCE(e.progress,0), COALESCE(e.published,0)
+                COALESCE(e.duration,0), COALESCE(e.progress,0), COALESCE(e.published,0), COALESCE(e.completed,0)
          FROM listens l LEFT JOIN shows s ON s.id = l.show_id LEFT JOIN episodes e ON e.id = l.episode_id WHERE l.day >= ?1 ORDER BY l.day")?;
     let rows = st.query_map([since], |r| Ok(serde_json::json!({
         "day": r.get::<_, String>(0)?, "hour": r.get::<_, i64>(1)?, "episodeId": r.get::<_, String>(2)?, "showId": r.get::<_, String>(3)?,
         "seconds": r.get::<_, f64>(4)?, "translated": r.get::<_, i64>(5)? == 1, "showTitle": r.get::<_, String>(6)?, "kind": r.get::<_, String>(7)?,
         "cover": r.get::<_, String>(8)?, "episodeTitle": r.get::<_, String>(9)?, "video": !r.get::<_, String>(10)?.is_empty(),
         "duration": r.get::<_, f64>(11)?, "progress": r.get::<_, f64>(12)?, "published": r.get::<_, i64>(13)?,
+        "completed": r.get::<_, i64>(14)? == 1,
     })))?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+pub fn desk_stats(conn: &Connection) -> Result<serde_json::Value> {
+    let first_day: Option<String> = conn
+        .query_row("SELECT MIN(day) FROM listens WHERE seconds > 0", [], |r| r.get(0))
+        .optional()?
+        .flatten();
+
+    let mut questions_count: i64 = 0;
+
+    let mut st = conn.prepare("SELECT kind, data FROM blobs WHERE kind IN ('chat', 'chat-archive')")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+
+    for row in rows {
+        let Ok((kind, data)) = row else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&data) else {
+            continue;
+        };
+        if kind == "chat" {
+            if let Some(arr) = parsed.as_array() {
+                for msg in arr {
+                    if msg.get("role").and_then(|v| v.as_str()) == Some("user") {
+                        questions_count += 1;
+                    }
+                }
+            }
+        } else if kind == "chat-archive" {
+            if let Some(arr) = parsed.as_array() {
+                for sess in arr {
+                    if let Some(msgs) = sess.get("messages").and_then(|v| v.as_array()) {
+                        for msg in msgs {
+                            if msg.get("role").and_then(|v| v.as_str()) == Some("user") {
+                                questions_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "firstDay": first_day,
+        "questionsCount": questions_count,
+    }))
 }
 
 #[cfg(test)]
@@ -502,6 +590,26 @@ mod tests {
             set_setting(&conn, "proxy", "http://127.0.0.1:7890").unwrap();
             assert_eq!(get_setting(&conn, "proxy").unwrap().as_deref(), Some("http://127.0.0.1:7890"));
             assert_eq!(list_settings(&conn).unwrap().get("proxy").map(String::as_str), Some("http://127.0.0.1:7890"));
+
+            let starred = set_starred(&conn, "ep-1", true).unwrap().unwrap();
+            assert!(starred.starred);
+            assert!(starred.starred_at.is_some());
+            assert_eq!(list_starred_episodes(&conn, 50).unwrap().len(), 1);
+            let unstarred = set_starred(&conn, "ep-1", false).unwrap().unwrap();
+            assert!(!unstarred.starred);
+            assert!(list_starred_episodes(&conn, 50).unwrap().is_empty());
+
+            log_listen(&conn, "ep-1", "show-1", 25.0, true).unwrap();
+            log_listen(&conn, "ep-1", "show-1", 15.0, false).unwrap();
+            let listens = listens_since(&conn, "").unwrap();
+            assert_eq!(listens.len(), 1);
+            assert_eq!(listens[0]["seconds"].as_f64(), Some(40.0));
+            assert_eq!(listens[0]["translated"].as_bool(), Some(true));
+
+            set_blob(&conn, "ep-1", "chat-archive", r#"[{"id":"a1","at":10,"messages":[{"role":"user","content":"archived q"}]}]"#).unwrap();
+            let desk = desk_stats(&conn).unwrap();
+            assert_eq!(desk["questionsCount"].as_i64(), Some(2));
+            assert!(desk["firstDay"].as_str().is_some());
         }
 
         let _ = std::fs::remove_file(&path);

@@ -851,6 +851,7 @@ pub fn parse_ytdlp_video_info(v: &serde_json::Value) -> Result<crate::youtube::V
         description,
         tracks,
         original_language,
+        player_ok: true,
     })
 }
 

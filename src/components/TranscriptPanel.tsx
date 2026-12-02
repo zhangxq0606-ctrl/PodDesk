@@ -46,6 +46,7 @@ import { buildBlocks, downloadTextFile, renderTranscript, safeFileName, type Sub
 import { computeWindow, rowBounds, VIRTUAL_OVERSCAN, VIRTUAL_THRESHOLD, type VirtualWindow } from "../lib/virtualList";
 import { resolveLocalModelId, useStore } from "../store";
 import { CassetteArt, WaveToTextArt } from "./Illustrations";
+import { OfficialErrorActions } from "./OfficialErrorActions";
 
 const EMPTY_SEGMENTS: Segment[] = [];
 
@@ -85,6 +86,7 @@ const Row = memo(function Row({
   cueState,
   edge,
   mode,
+  origFirst,
   pending,
   onSeek,
   query,
@@ -98,6 +100,7 @@ const Row = memo(function Row({
   cueState?: "past" | "active" | "future";
   edge?: "first" | "last" | "only";
   mode: string;
+  origFirst: boolean;
   pending: boolean;
   onSeek: (t: number) => void;
   query: string;
@@ -108,10 +111,18 @@ const Row = memo(function Row({
   const elRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (elRef.current && onMeasure) onMeasure(rowPos, elRef.current);
-  }, [rowPos, onMeasure, zh, mode, pending, seg.text]);
+  }, [rowPos, onMeasure, zh, mode, origFirst, pending, seg.text]);
 
   const showZh = mode !== "original";
   const showOrig = mode !== "translation" || (!zh && !pending);
+  const zhNode = showZh
+    ? zh
+      ? <p className="zh">{highlightMatch(zh, query)}</p>
+      : pending
+        ? <span className="skeleton" />
+        : null
+    : null;
+  const origNode = showOrig ? <p className="orig">{highlightMatch(seg.text, query)}</p> : null;
   const handleClick = () => {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
@@ -140,13 +151,17 @@ const Row = memo(function Row({
         {clock(seg.start)}
       </button>
       <div className="line-text">
-        {showZh &&
-          (zh ? (
-            <p className="zh">{highlightMatch(zh, query)}</p>
-          ) : pending ? (
-            <span className="skeleton" />
-          ) : null)}
-        {showOrig && <p className="orig">{highlightMatch(seg.text, query)}</p>}
+        {origFirst ? (
+          <>
+            {origNode}
+            {zhNode}
+          </>
+        ) : (
+          <>
+            {zhNode}
+            {origNode}
+          </>
+        )}
       </div>
     </div>
   );
@@ -400,6 +415,13 @@ function NoTranscriptCard({ ep }: { ep: Episode }) {
         </p>
 
         {!needBiliAuth && officialError && <p className="error-text small">官方字幕读取失败：{officialError}</p>}
+        {!needBiliAuth && (
+          <OfficialErrorActions
+            ep={ep}
+            officialError={officialError}
+            ytLoginSupported={health?.ytLoginSupported}
+          />
+        )}
         {asrJob?.error && (
           <div className="setup-note">
             <span>{asrJob.error}</span>
@@ -524,6 +546,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
   const segments = transcript?.segments ?? EMPTY_SEGMENTS;
   const {
     mode,
+    subtitleOrder,
     trProviderId,
     trModel,
     chatProviderId,
@@ -536,6 +559,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
   } = useStore(
     useShallow((s) => ({
       mode: s.prefs.subtitleMode,
+      subtitleOrder: s.prefs.subtitleOrder,
       trProviderId: s.prefs.translateProviderId,
       trModel: s.prefs.translateModel,
       chatProviderId: s.chatProviderId,
@@ -547,6 +571,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
       openSettings: s.openSettings,
     })),
   );
+  const origFirst = subtitleOrder === "orig-first";
   const offset = useSubAlign((s) => s.offsets[ep.id] ?? 0);
   const { setOffset, nudgeOffset, resetOffset } = useSubAlign(
     useShallow((s) => ({
@@ -1200,6 +1225,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
                 cueState={cueState}
                 edge={edge}
                 mode={displayMode}
+                origFirst={origFirst}
                 pending={pending}
                 onSeek={onSeek}
                 query={query}

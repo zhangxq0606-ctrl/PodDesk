@@ -1,4 +1,5 @@
 import { api, type Episode } from "../../lib/api";
+import { flushListen, tickListen } from "../../lib/listen";
 import { useStore } from "../../store";
 
 export const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -294,7 +295,11 @@ export function resetSavedProgress(seconds: number): void {
 
 export function persistProgress(ep: Episode, seconds: number): void {
   lastSavedProgress = seconds;
-  useStore.getState().syncProgressLocal(ep.id, seconds, undefined, ep);
+  const s = useStore.getState();
+  if (!s.playing) {
+    flushListen(ep.id);
+  }
+  s.syncProgressLocal(ep.id, seconds, undefined, ep);
   void api
     .setProgress(ep.id, seconds)
     .then((res) => {
@@ -308,6 +313,11 @@ export function persistProgress(ep: Episode, seconds: number): void {
 export function trackTime(ep: Episode, time: number, length?: number): void {
   const s = useStore.getState();
   if (s.current?.id !== ep.id) return;
+  const hasBilingualSub = !!(
+    ep.hasTranscript &&
+    (s.prefs.subtitleMode === "bilingual" || s.prefs.subtitleMode === "translation")
+  );
+  tickListen(ep.id, s.playing, hasBilingualSub);
   s.set({ time, ...(length && length > 0 ? { length } : {}) });
   if (Math.abs(time - lastSavedProgress) >= 10 || (time > 5 && lastSavedProgress <= 5)) {
     persistProgress(ep, time);

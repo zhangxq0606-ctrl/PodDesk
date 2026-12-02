@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  BarChart3,
+  Bookmark,
   Check,
   ChevronLeft,
   FileUp,
@@ -346,6 +348,28 @@ export function Sidebar({ isDrawer }: { isDrawer: boolean }) {
         </button>
         <button
           type="button"
+          className={`nav ${isActiveView({ kind: "starred" }) ? "on" : ""}`}
+          onClick={() => {
+            closeDrawer();
+            go({ kind: "starred" });
+          }}
+        >
+          <Bookmark size={16} />
+          <span className="label">收藏内容</span>
+        </button>
+        <button
+          type="button"
+          className={`nav ${isActiveView({ kind: "stats" }) ? "on" : ""}`}
+          onClick={() => {
+            closeDrawer();
+            go({ kind: "stats" });
+          }}
+        >
+          <BarChart3 size={16} />
+          <span className="label">收听统计</span>
+        </button>
+        <button
+          type="button"
           className="nav"
           onClick={() => {
             closeDrawer();
@@ -408,10 +432,10 @@ export function Sidebar({ isDrawer }: { isDrawer: boolean }) {
         )}
         <button
           type="button"
-          className="nav settings-btn"
+          className={`nav settings-btn ${isActiveView({ kind: "settings" }) ? "on" : ""}`}
           onClick={() => {
             closeDrawer();
-            openSettings("appearance");
+            openSettings(useStore.getState().settingsSection || "appearance");
           }}
         >
           <Settings size={16} />

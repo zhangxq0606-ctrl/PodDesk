@@ -11,6 +11,7 @@ import { downloadTextFile, formatAnswerCopy, safeFileName } from "../../lib/sube
 import { useStore } from "../../store";
 import { CassetteArt, PageArt, WaveToTextArt } from "../Illustrations";
 import { Markdown } from "../Markdown";
+import { OfficialErrorActions } from "../OfficialErrorActions";
 import { ThinkingHint } from "./ChatPanel";
 import { copyTextSafe } from "./CopyMenu";
 import { shortModelName } from "./ModelPicker";
@@ -423,6 +424,13 @@ export function GuideTimelinePanel({ ep }: { ep: Episode }) {
                 : "先通过本机离线转写或导入字幕拿到文字稿，即可生成精炼导读与随时问答。"}
           </p>
           {!needBiliAuth && officialError && <p className="error-text small">官方字幕读取失败：{officialError}</p>}
+          {!needBiliAuth && (
+            <OfficialErrorActions
+              ep={ep}
+              officialError={officialError}
+              ytLoginSupported={health?.ytLoginSupported}
+            />
+          )}
           {asrJob?.error && (
             <div className="setup-note">
               <span>{asrJob.error}</span>

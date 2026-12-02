@@ -131,28 +131,7 @@ pub async fn resolve_short_url(url: &str) -> Result<BiliTarget> {
 }
 
 pub fn cookie_header_from_netscape(jar: &str) -> Option<String> {
-    let mut pairs = Vec::new();
-    for raw in jar.lines() {
-        let line = raw.trim();
-        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() < 7 {
-            continue;
-        }
-        let domain = cols[0].trim_start_matches('.').to_ascii_lowercase();
-        if domain != "bilibili.com" && !domain.ends_with(".bilibili.com") {
-            continue;
-        }
-        let name = cols[5].trim();
-        let value = cols[6].trim();
-        if !name.is_empty() && !value.is_empty() {
-            pairs.push(format!("{name}={value}"));
-        }
-    }
-    (!pairs.is_empty()).then(|| pairs.join("; "))
+    net::cookie_header_from_netscape(jar, &["bilibili.com"])
 }
 
 pub fn resolve_cookie_header(data: &Path, yt_login: Option<&dyn crate::YtLoginBridge>) -> Option<String> {

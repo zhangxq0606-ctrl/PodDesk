@@ -19,18 +19,23 @@ import {
   type LightThemeId,
 } from "./lib/themes";
 import { upsertRecentTop } from "./lib/recent";
+import { flushListen } from "./lib/listen";
 
 export type View =
   | { kind: "home" }
+  | { kind: "starred" }
+  | { kind: "stats" }
+  | { kind: "settings" }
   | { kind: "show"; id: string }
   | { kind: "episode"; id: string };
 
 export type SubtitleMode = "bilingual" | "translation" | "original" | "off";
+export type SubtitleOrder = "zh-first" | "orig-first";
 export type SubtitleSize = "s" | "m" | "l";
 export type ChatSize = "m" | "l";
 export type ThemeMode = "system" | "light" | "dark";
-export type TitleDisplayMode = "zh-first" | "orig-first" | "orig-only";
-export type SettingsSection = "appearance" | "asr" | "ai" | "network" | "reading";
+export type TitleDisplayMode = "zh-only" | "orig-only";
+export type SettingsSection = "appearance" | "subtitle" | "ai" | "asr" | "network" | "about";
 
 export interface UpdateDownloadState {
   status: "idle" | "downloading" | "ready" | "error";
@@ -47,10 +52,13 @@ export function resolveTitleDisplayMode(raw: {
   titleDisplayMode?: unknown;
   autoTranslateTitles?: unknown;
 }): TitleDisplayMode {
-  if (raw.titleDisplayMode === "zh-first" || raw.titleDisplayMode === "orig-first" || raw.titleDisplayMode === "orig-only") {
-    return raw.titleDisplayMode;
+  if (raw.titleDisplayMode === "zh-only" || raw.titleDisplayMode === "zh-first") {
+    return "zh-only";
   }
-  return raw.autoTranslateTitles === false ? "orig-only" : "zh-first";
+  if (raw.titleDisplayMode === "orig-only" || raw.titleDisplayMode === "orig-first") {
+    return "orig-only";
+  }
+  return raw.autoTranslateTitles === false ? "orig-only" : "zh-only";
 }
 
 export interface PlayerHandle {
@@ -64,6 +72,7 @@ export interface PlayerHandle {
 
 export interface Prefs {
   subtitleMode: SubtitleMode;
+  subtitleOrder: SubtitleOrder;
   subtitleSize: SubtitleSize;
   chatSize: ChatSize;
   theme: ThemeMode;
@@ -92,6 +101,7 @@ const PREFS_KEY = "podcast-desk-prefs";
 
 const DEFAULT_PREFS: Prefs = {
   subtitleMode: "bilingual",
+  subtitleOrder: "zh-first",
   subtitleSize: "m",
   chatSize: "m",
   theme: "light",
@@ -100,7 +110,7 @@ const DEFAULT_PREFS: Prefs = {
   audioNextLine: true,
   audioStageSub: true,
   autoTranslateTitles: true,
-  titleDisplayMode: "zh-first",
+  titleDisplayMode: "zh-only",
   playbackRate: 1,
   volume: 1,
   muted: false,
@@ -143,9 +153,13 @@ function readPrefs(): Prefs {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>;
     const titleDisplayMode = resolveTitleDisplayMode(raw);
+    const subtitleOrder: SubtitleOrder = raw.subtitleOrder === "orig-first" ? "orig-first" : "zh-first";
     return {
       ...DEFAULT_PREFS,
       ...raw,
+      subtitleOrder,
+      chatSize: "m",
+      audioNextLine: true,
       translateEngine: "llm",
       titleDisplayMode,
       autoTranslateTitles: titleDisplayMode !== "orig-only",
@@ -179,6 +193,7 @@ interface AppStore {
   health: HealthInfo | null;
   shows: Show[];
   recentEpisodes: Episode[];
+  starredEpisodes: Episode[];
   latestEpisodes: Episode[];
   showEpisodes: Record<string, Episode[]>;
   showHasMore: Record<string, boolean>;
@@ -263,6 +278,7 @@ interface AppStore {
   deleteEpisode: (id: string) => Promise<void>;
   deleteEpisodes: (ids: string[]) => Promise<number>;
   toggleEpisodeCompleted: (ep: Episode, next?: boolean) => Promise<void>;
+  toggleEpisodeStarred: (ep: Episode, next?: boolean) => Promise<void>;
   touchEpisodeLocal: (ep: Episode) => void;
   syncEpisodeDurationLocal: (id: string, duration: number) => void;
   syncProgressLocal: (id: string, seconds: number, completed?: boolean, epHint?: Episode) => void;
@@ -293,6 +309,27 @@ function sameView(a: View, b: View): boolean {
   return true;
 }
 
+function patchEpisodeAcrossLists(
+  s: AppStore,
+  id: string,
+  patchFn: (e: Episode) => Episode,
+): Pick<AppStore, "recentEpisodes" | "starredEpisodes" | "latestEpisodes" | "showEpisodes" | "episodeCache" | "current"> {
+  const patchList = (list: Episode[]) => list.map((e) => (e.id === id ? patchFn(e) : e));
+  const nextShowEps: Record<string, Episode[]> = {};
+  for (const [k, list] of Object.entries(s.showEpisodes)) {
+    nextShowEps[k] = patchList(list);
+  }
+  const cached = s.episodeCache[id];
+  return {
+    recentEpisodes: patchList(s.recentEpisodes),
+    starredEpisodes: patchList(s.starredEpisodes),
+    latestEpisodes: patchList(s.latestEpisodes),
+    showEpisodes: nextShowEps,
+    current: s.current?.id === id ? patchFn(s.current) : s.current,
+    episodeCache: cached ? { ...s.episodeCache, [id]: patchFn(cached) } : s.episodeCache,
+  };
+}
+
 function pruneEpisodesLocal(s: AppStore, idSet: Set<string>): Partial<AppStore> {
   const nextCache = { ...s.episodeCache };
   for (const id of idSet) delete nextCache[id];
@@ -304,6 +341,7 @@ function pruneEpisodesLocal(s: AppStore, idSet: Set<string>): Partial<AppStore> 
   const inEp = s.view.kind === "episode" && idSet.has(s.view.id);
   return {
     recentEpisodes: s.recentEpisodes.filter((e) => !idSet.has(e.id)),
+    starredEpisodes: s.starredEpisodes.filter((e) => !idSet.has(e.id)),
     latestEpisodes: s.latestEpisodes.filter((e) => !idSet.has(e.id)),
     episodeCache: nextCache,
     showEpisodes: nextShowEps,
@@ -348,6 +386,7 @@ export const useStore = create<AppStore>((set, get) => ({
   health: null,
   shows: [],
   recentEpisodes: [],
+  starredEpisodes: [],
   latestEpisodes: [],
   showEpisodes: {},
   showHasMore: {},
@@ -378,7 +417,7 @@ export const useStore = create<AppStore>((set, get) => ({
 
   prefs: readPrefs(),
   settingsOpen: false,
-  settingsSection: "asr",
+  settingsSection: "appearance",
   settingsTargetId: null,
   networkDiagSeq: 0,
   importOpen: false,
@@ -394,11 +433,26 @@ export const useStore = create<AppStore>((set, get) => ({
   set: (patch) => set(patch),
   setNotice: (notice) => set({ notice }),
   notify: (text, ok = true, action) => set({ notice: { ok, text, action } }),
-  openSettings: (section = "asr", targetId = null) =>
-    set({ settingsOpen: true, settingsSection: section, settingsTargetId: targetId ?? null }),
-  openNetworkDiagnostics: () =>
-    set((s) => ({ settingsOpen: true, settingsSection: "network", settingsTargetId: null, networkDiagSeq: s.networkDiagSeq + 1 })),
-  closeSettings: () => set({ settingsOpen: false, settingsTargetId: null }),
+  openSettings: (section = "appearance", targetId = null) => {
+    set({ settingsOpen: true, settingsSection: section, settingsTargetId: targetId ?? null });
+    get().go({ kind: "settings" });
+  },
+  openNetworkDiagnostics: () => {
+    set((s) => ({
+      settingsOpen: true,
+      settingsSection: "network",
+      settingsTargetId: null,
+      networkDiagSeq: s.networkDiagSeq + 1,
+    }));
+    get().go({ kind: "settings" });
+  },
+  closeSettings: () => {
+    set({ settingsOpen: false, settingsTargetId: null });
+    if (get().view.kind === "settings") {
+      if (get().history.length > 0) get().back();
+      else set({ view: { kind: "home" } });
+    }
+  },
   setImportOpen: (open) => set({ importOpen: open }),
   setSubscribeOpen: (open) => set({ subscribeOpen: open }),
   setUpdateModalOpen: (open) => set({ updateModalOpen: open }),
@@ -532,6 +586,7 @@ export const useStore = create<AppStore>((set, get) => ({
     }
     set((prev) => ({
       view: v,
+      settingsOpen: v.kind === "settings",
       history: [...prev.history.slice(-30), cur],
     }));
   },
@@ -550,7 +605,7 @@ export const useStore = create<AppStore>((set, get) => ({
       }
     }
     const prev = hist[hist.length - 1];
-    set({ view: prev, history: hist.slice(0, -1) });
+    set({ view: prev, settingsOpen: prev.kind === "settings", history: hist.slice(0, -1) });
   },
 
   openEpisode: (ep) => {
@@ -563,6 +618,7 @@ export const useStore = create<AppStore>((set, get) => ({
   load: (ep) => {
     const cur = get().current;
     if (cur?.id === ep.id && cur.videoId === ep.videoId) return;
+    if (cur) flushListen(cur.id);
     set((s) => ({
       current: ep,
       playing: false,
@@ -649,6 +705,7 @@ export const useStore = create<AppStore>((set, get) => ({
   closeMiniPlayer: () => {
     const s = get();
     const cur = s.current;
+    if (cur) flushListen(cur.id);
     const savedAt = cur && s.time > 0 ? Math.floor(s.time) : null;
     if (cur && savedAt && savedAt > 0) {
       s.syncProgressLocal(cur.id, savedAt, undefined, cur);
@@ -672,11 +729,7 @@ export const useStore = create<AppStore>((set, get) => ({
     if (patch.titleDisplayMode && patch.autoTranslateTitles === undefined) {
       synced.autoTranslateTitles = patch.titleDisplayMode !== "orig-only";
     } else if (patch.autoTranslateTitles !== undefined && patch.titleDisplayMode === undefined) {
-      synced.titleDisplayMode = patch.autoTranslateTitles
-        ? prev.titleDisplayMode === "orig-first"
-          ? "orig-first"
-          : "zh-first"
-        : "orig-only";
+      synced.titleDisplayMode = patch.autoTranslateTitles ? "zh-only" : "orig-only";
     }
     const next = { ...prev, ...synced };
     set({ prefs: next });
@@ -716,11 +769,12 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   bootstrap: async (opts) => {
-    const [health, settings, shows, recent, latest] = await Promise.all([
+    const [health, settings, shows, recent, starred, latest] = await Promise.all([
       api.health(),
       api.getSettings(),
       api.listShows(),
       api.recentEpisodes(),
+      api.starredEpisodes().catch(() => [] as Episode[]),
       api.listEpisodes(undefined, 200).catch(() => [] as Episode[]),
     ]);
 
@@ -733,6 +787,7 @@ export const useStore = create<AppStore>((set, get) => ({
 
     const cacheEntries: Record<string, Episode> = {};
     for (const e of latest) cacheEntries[e.id] = e;
+    for (const e of starred) cacheEntries[e.id] = e;
     for (const e of recent) cacheEntries[e.id] = e;
 
     set((s) => ({
@@ -740,6 +795,7 @@ export const useStore = create<AppStore>((set, get) => ({
       health,
       shows,
       recentEpisodes: recent,
+      starredEpisodes: starred,
       latestEpisodes: latest,
       episodeCache: { ...s.episodeCache, ...cacheEntries },
       providerOverrides: overrides,
@@ -810,16 +866,18 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   refreshLibrary: async () => {
-    const [shows, recent, latest] = await Promise.all([
+    const [shows, recent, starred, latest] = await Promise.all([
       api.listShows(),
       api.recentEpisodes(),
+      api.starredEpisodes().catch(() => [] as Episode[]),
       api.listEpisodes(undefined, 200).catch(() => [] as Episode[]),
     ]);
     set((s) => {
       const nextCache = { ...s.episodeCache };
       for (const e of latest) nextCache[e.id] = e;
+      for (const e of starred) nextCache[e.id] = e;
       for (const e of recent) nextCache[e.id] = e;
-      return { shows, recentEpisodes: recent, latestEpisodes: latest, episodeCache: nextCache };
+      return { shows, recentEpisodes: recent, starredEpisodes: starred, latestEpisodes: latest, episodeCache: nextCache };
     });
   },
 
@@ -949,18 +1007,10 @@ export const useStore = create<AppStore>((set, get) => ({
     const target = next ?? !ep.completed;
     const res = await api.setCompleted(ep.id, target);
     const updated = res.episode;
-    set((s) => {
-      const patchList = (list: Episode[]) => list.map((e) => (e.id === ep.id ? updated : e));
-      const nextShowEps: Record<string, Episode[]> = {};
-      for (const [k, list] of Object.entries(s.showEpisodes)) nextShowEps[k] = patchList(list);
-      return {
-        recentEpisodes: patchList(s.recentEpisodes),
-        latestEpisodes: patchList(s.latestEpisodes),
-        showEpisodes: nextShowEps,
-        episodeCache: { ...s.episodeCache, [ep.id]: updated },
-        current: s.current?.id === ep.id ? updated : s.current,
-      };
-    });
+    set((s) => ({
+      ...patchEpisodeAcrossLists(s, ep.id, () => updated),
+      episodeCache: { ...s.episodeCache, [ep.id]: updated },
+    }));
     void Promise.all([api.listShows(), api.recentEpisodes()])
       .then(([shows, recent]) => {
         set({ shows, recentEpisodes: recent });
@@ -969,6 +1019,24 @@ export const useStore = create<AppStore>((set, get) => ({
     get().notify(
       target ? (ep.videoId ? "已标为已看" : "已标为已听") : ep.videoId ? "已标为未看" : "已标为未听",
     );
+  },
+
+  toggleEpisodeStarred: async (ep, next) => {
+    const target = next ?? !ep.starred;
+    const res = await api.setStarred(ep.id, target);
+    const updated = res.episode;
+    set((s) => {
+      const patched = patchEpisodeAcrossLists(s, ep.id, () => updated);
+      const nextStarred = target
+        ? [updated, ...s.starredEpisodes.filter((e) => e.id !== ep.id)]
+        : s.starredEpisodes.filter((e) => e.id !== ep.id);
+      return {
+        ...patched,
+        starredEpisodes: nextStarred,
+        episodeCache: { ...s.episodeCache, [ep.id]: updated },
+      };
+    });
+    get().notify(target ? "已收藏该单集" : "已取消收藏");
   },
 
   touchEpisodeLocal: (ep) => {
@@ -990,16 +1058,9 @@ export const useStore = create<AppStore>((set, get) => ({
     if (!Number.isFinite(duration) || duration <= 0) return;
     set((s) => {
       const patch = (e: Episode): Episode => (e.id === id && (!e.duration || e.duration <= 0) ? { ...e, duration } : e);
-      const nextShowEps: Record<string, Episode[]> = {};
-      for (const [k, list] of Object.entries(s.showEpisodes)) nextShowEps[k] = list.map(patch);
-      const cached = s.episodeCache[id];
       return {
-        recentEpisodes: s.recentEpisodes.map(patch),
-        latestEpisodes: s.latestEpisodes.map(patch),
-        showEpisodes: nextShowEps,
-        current: s.current?.id === id ? patch(s.current) : s.current,
+        ...patchEpisodeAcrossLists(s, id, patch),
         length: s.current?.id === id && (!s.length || s.length <= 0) ? duration : s.length,
-        episodeCache: cached ? { ...s.episodeCache, [id]: patch(cached) } : s.episodeCache,
       };
     });
   },
@@ -1019,11 +1080,10 @@ export const useStore = create<AppStore>((set, get) => ({
               ...(completed !== undefined ? { completed } : {}),
             }
           : e;
-      const nextShowEps: Record<string, Episode[]> = {};
-      for (const [k, list] of Object.entries(s.showEpisodes)) nextShowEps[k] = list.map(patch);
       const base =
         s.episodeCache[id] ??
         s.recentEpisodes.find((e) => e.id === id) ??
+        s.starredEpisodes.find((e) => e.id === id) ??
         (s.current?.id === id ? s.current : undefined) ??
         epHint ??
         s.latestEpisodes.find((e) => e.id === id) ??
@@ -1032,11 +1092,10 @@ export const useStore = create<AppStore>((set, get) => ({
           .find((e) => e.id === id);
       const updated = base ? patch(base) : undefined;
       const promote = updated && (nextSec > 0 || completed !== undefined || s.recentEpisodes.some((e) => e.id === id));
+      const patched = patchEpisodeAcrossLists(s, id, patch);
       return {
-        recentEpisodes: promote && updated ? upsertRecentTop(s.recentEpisodes, updated) : s.recentEpisodes.map(patch),
-        latestEpisodes: s.latestEpisodes.map(patch),
-        showEpisodes: nextShowEps,
-        current: s.current?.id === id ? patch(s.current) : s.current,
+        ...patched,
+        recentEpisodes: promote && updated ? upsertRecentTop(s.recentEpisodes, updated) : patched.recentEpisodes,
         episodeCache: updated ? { ...s.episodeCache, [id]: updated } : s.episodeCache,
       };
     });
@@ -1063,20 +1122,7 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   markHasTranscript: (episodeId) => {
-    set((s) => {
-      const patchList = (list: Episode[]) =>
-        list.map((e) => (e.id === episodeId ? { ...e, hasTranscript: true } : e));
-      const nextShowEps: Record<string, Episode[]> = {};
-      for (const [k, list] of Object.entries(s.showEpisodes)) nextShowEps[k] = patchList(list);
-      const cached = s.episodeCache[episodeId];
-      return {
-        recentEpisodes: patchList(s.recentEpisodes),
-        latestEpisodes: patchList(s.latestEpisodes),
-        showEpisodes: nextShowEps,
-        current: s.current?.id === episodeId ? { ...s.current, hasTranscript: true } : s.current,
-        episodeCache: cached ? { ...s.episodeCache, [episodeId]: { ...cached, hasTranscript: true } } : s.episodeCache,
-      };
-    });
+    set((s) => patchEpisodeAcrossLists(s, episodeId, (e) => ({ ...e, hasTranscript: true })));
   },
 
   refreshAgents: async () => {

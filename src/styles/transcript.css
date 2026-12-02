@@ -446,6 +446,73 @@
   color: color-mix(in srgb, var(--text) 76%, var(--text-2));
 }
 
+/* ---- bilingual order: original on top (primary visual hierarchy swaps cleanly) ---- */
+.sub-orig-first .orig {
+  color: var(--text);
+  font-weight: 450;
+  line-height: 1.6;
+}
+
+.sub-orig-first .zh {
+  color: var(--text-2);
+  font-weight: 400;
+  line-height: 1.56;
+}
+
+.sub-orig-first .line[data-state="past"] .orig {
+  color: color-mix(in srgb, var(--text) 72%, var(--muted));
+}
+
+.sub-orig-first .line[data-state="past"] .zh {
+  color: color-mix(in srgb, var(--text-2) 76%, var(--muted));
+}
+
+.sub-orig-first .line[data-state="past"]:hover .orig {
+  color: var(--text);
+}
+
+.sub-orig-first .line[data-state="past"]:hover .zh {
+  color: var(--text-2);
+}
+
+.sub-orig-first.sub-s .orig {
+  font-size: 14.5px;
+}
+
+.sub-orig-first.sub-s .zh {
+  font-size: 13.5px;
+}
+
+.sub-orig-first.sub-m .orig {
+  font-size: 16px;
+}
+
+.sub-orig-first.sub-m .zh {
+  font-size: 15px;
+}
+
+.sub-orig-first.sub-l .orig {
+  font-size: 18px;
+}
+
+.sub-orig-first.sub-l .zh {
+  font-size: 16.5px;
+}
+
+.sub-orig-first .line.active .orig {
+  font-weight: 560;
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .sub-orig-first .line.active .orig {
+  font-weight: 500;
+}
+
+.sub-orig-first .line.active .zh {
+  font-weight: 400;
+  color: color-mix(in srgb, var(--text) 76%, var(--text-2));
+}
+
 mark {
   background: var(--mark);
   color: inherit;

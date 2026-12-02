@@ -152,15 +152,14 @@ export function useShowTitleZh(title: string | undefined | null): string | undef
   return zh;
 }
 
-/** Resolves primary/secondary display lines for an episode title according to user preference. */
+/** Resolves primary display line for an episode title according to user preference (single-language only). */
 export function resolveEpisodeTitleDisplay(
   title: string,
   zh: string | undefined,
   mode: TitleDisplayMode,
 ): { primary: string; secondary?: string } {
   if (!zh || mode === "orig-only") return { primary: title };
-  if (mode === "orig-first") return { primary: title, secondary: zh };
-  return { primary: zh, secondary: title };
+  return { primary: zh };
 }
 
 /** Lazily translates foreign episode titles and orders primary/secondary text per titleDisplayMode. */

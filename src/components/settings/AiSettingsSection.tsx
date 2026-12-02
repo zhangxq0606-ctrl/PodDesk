@@ -540,10 +540,20 @@ export function AiSettingsSection() {
 
   return (
     <div className="settings-pane">
-      <div className="settings-head">
-        <div>
-          <h4>AI 模型与 Agent</h4>
-          <p>支持本机免 Key CLI 与直连 API，管节目问答、导读与字幕翻译</p>
+      <div className="ai-current-bar">
+        <div className="s-row-meta">
+          <span className="s-row-label ai-current-label">
+            <span className={`ai-status-dot ${isProviderReady(chatBase) ? "ok" : "warn"}`} aria-hidden />
+            <span>
+              当前默认：<strong>{chatBase?.name ?? "未设置"}</strong>
+            </span>
+            <span className="muted small">
+              {splitTranslate ? ` · 字幕翻译使用 ${trSummaryName}` : " · 管问答、导读与翻译"}
+            </span>
+          </span>
+          {!isProviderReady(chatBase) && (
+            <span className="error-text small">当前默认模型尚未验证或未配 API Key</span>
+          )}
         </div>
         <button
           type="button"
@@ -554,135 +564,11 @@ export function AiSettingsSection() {
             void refreshAgents().finally(() => setDetecting(false));
           }}
         >
-          <RefreshCw size={13} className={detecting ? "spin" : ""} /> {detecting ? "检测中…" : "重新检测本机 AI"}
+          <RefreshCw size={13} className={detecting ? "spin" : ""} /> {detecting ? "检测中…" : "刷新本机 AI"}
         </button>
       </div>
 
       <section className="s-group">
-        <div className="s-card">
-          <div className="s-row">
-            <div className="s-row-meta">
-              {splitTranslate ? (
-                <span className="s-row-label">
-                  问答：<strong>{chatBase?.name ?? "未设置"}</strong> · 字幕翻译：<strong>{trSummaryName}</strong>
-                </span>
-              ) : (
-                <span className="s-row-label">
-                  当前默认：<strong>{chatBase?.name ?? "未设置"}</strong>
-                  <span className="muted small"> · 管问答、导读与字幕翻译</span>
-                </span>
-              )}
-              {!isProviderReady(chatBase) && (
-                <span className="error-text small">当前默认模型尚未验证或未配 Key</span>
-              )}
-            </div>
-            <button type="button" className="link-btn" onClick={() => setDivisionOpen((v) => !v)}>
-              <span>{splitTranslate ? "已拆分翻译模型" : "问答与翻译分用不同模型"}</span>
-              <ChevronDown size={13} className={divisionOpen ? "flip" : ""} />
-            </button>
-          </div>
-
-          {divisionOpen && (
-            <div className="ai-tr-split">
-              <div className="two">
-                <label>
-                  <span>默认问答与导读</span>
-                  <select value={chatProviderId} onChange={(e) => void selectChatProvider(e.target.value)}>
-                    {!readyProviders.some((p) => p.id === chatProviderId) && chatBase && (
-                      <option value={chatBase.id}>{chatBase.name}（待验证/未配置）</option>
-                    )}
-                    {readyProviders.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label>
-                  <span>字幕批量翻译</span>
-                  <select
-                    value={prefs.translateProviderId || "follow"}
-                    onChange={(e) => savePrefs({ translateProviderId: e.target.value, translateModel: "" })}
-                  >
-                    <option value="follow">跟随问答默认模型（省去重复配置）</option>
-                    {prefs.translateProviderId &&
-                      prefs.translateProviderId !== "follow" &&
-                      !readyProviders.some((p) => p.id === prefs.translateProviderId) &&
-                      trTarget && (
-                        <option value={trTarget.id}>指定：{trTarget.name}（待验证/未配置）</option>
-                      )}
-                    {readyProviders.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        指定：{p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              {prefs.translateProviderId && prefs.translateProviderId !== "follow" && trTarget && (
-                <label>
-                  <span>翻译专用子模型（可将翻译拆给更轻快的模型）</span>
-                  <select
-                    value={prefs.translateModel || ""}
-                    onChange={(e) => savePrefs({ translateModel: e.target.value })}
-                  >
-                    <option value="">跟随「{trTarget.name}」的默认模型</option>
-                    {trSubModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          )}
-
-          <div className="s-row ai-tr-main">
-            <div className="ai-tr-controls">
-              <span className="s-row-label">翻译偏好</span>
-              <div className="seg-control" role="radiogroup" aria-label="翻译方式">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.translateQuality !== "best"}
-                  className={prefs.translateQuality === "fast" ? "on" : ""}
-                  onClick={() => savePrefs({ translateQuality: "fast" })}
-                  title="一遍结合上下文与术语表翻完，速度最快"
-                >
-                  快速
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={prefs.translateQuality === "best"}
-                  className={prefs.translateQuality === "best" ? "on" : ""}
-                  onClick={() => savePrefs({ translateQuality: "best" })}
-                  title="翻完再通读润色一遍，更自然，耗时约加倍"
-                >
-                  精翻
-                </button>
-              </div>
-              <label className="check" title="开启后拿到外文字幕会自动发起翻译，消耗所选模型额度">
-                <input
-                  type="checkbox"
-                  checked={prefs.autoTranslateOnTranscript}
-                  onChange={(e) => savePrefs({ autoTranslateOnTranscript: e.target.checked })}
-                />
-                <span>拿到外文字幕后自动精译</span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="s-group">
-        <div className="s-group-head">
-          <span className="s-group-title">服务商与模型配置</span>
-        </div>
-
         <div className="s-card ai-workbench">
           <div className="ai-wb-nav">
             <div className="ai-group-h">本机 AI · 免 Key</div>
@@ -847,12 +733,122 @@ export function AiSettingsSection() {
             </div>
           ) : null}
         </div>
+      </section>
 
-        {selectedAgent && (
-          <p className="s-foot-note">
-            注：字幕与问题仅交给本机 {AGENT_META[selectedAgent.kind].name} 在隔离空目录中纯文本处理，禁止调用外部工具与读写文件；受本地 CLI 机制影响，大批量并发翻译优先推荐直连 API 模型。
-          </p>
-        )}
+      <section className="s-group">
+        <div className="s-disclosure">
+          <button
+            type="button"
+            className="s-disclosure-head"
+            aria-expanded={divisionOpen}
+            onClick={() => setDivisionOpen((v) => !v)}
+          >
+            <div className="s-row-meta">
+              <span className="s-row-label">翻译与分流设置</span>
+              <span className="s-row-desc">为字幕翻译指定不同模型、调整翻译速度或开启自动精译</span>
+            </div>
+            <div className="s-disclosure-right">
+              <span>
+                {splitTranslate ? trSummaryName : "跟随默认"} · {prefs.translateQuality === "best" ? "精翻" : "快速"}
+              </span>
+              <ChevronDown size={14} className={divisionOpen ? "flip" : ""} />
+            </div>
+          </button>
+
+          {divisionOpen && (
+            <div className="s-disclosure-body">
+              <div className="two">
+                <label>
+                  <span>默认问答与导读</span>
+                  <select value={chatProviderId} onChange={(e) => void selectChatProvider(e.target.value)}>
+                    {!readyProviders.some((p) => p.id === chatProviderId) && chatBase && (
+                      <option value={chatBase.id}>{chatBase.name}（待验证/未配置）</option>
+                    )}
+                    {readyProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>字幕批量翻译</span>
+                  <select
+                    value={prefs.translateProviderId || "follow"}
+                    onChange={(e) => savePrefs({ translateProviderId: e.target.value, translateModel: "" })}
+                  >
+                    <option value="follow">跟随问答默认模型</option>
+                    {prefs.translateProviderId &&
+                      prefs.translateProviderId !== "follow" &&
+                      !readyProviders.some((p) => p.id === prefs.translateProviderId) &&
+                      trTarget && (
+                        <option value={trTarget.id}>指定：{trTarget.name}（待验证/未配置）</option>
+                      )}
+                    {readyProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        指定：{p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {prefs.translateProviderId && prefs.translateProviderId !== "follow" && trTarget && (
+                <label>
+                  <span>翻译专用子模型</span>
+                  <select
+                    value={prefs.translateModel || ""}
+                    onChange={(e) => savePrefs({ translateModel: e.target.value })}
+                  >
+                    <option value="">跟随「{trTarget.name}」的默认模型</option>
+                    {trSubModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div className="s-row-inline ai-tr-inline">
+                <div className="ai-tr-controls">
+                  <span className="s-row-label">翻译模式</span>
+                  <div className="seg-control" role="radiogroup" aria-label="翻译方式">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={prefs.translateQuality !== "best"}
+                      className={prefs.translateQuality === "fast" ? "on" : ""}
+                      onClick={() => savePrefs({ translateQuality: "fast" })}
+                      title="一遍结合上下文与术语表翻完，速度最快"
+                    >
+                      快速
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={prefs.translateQuality === "best"}
+                      className={prefs.translateQuality === "best" ? "on" : ""}
+                      onClick={() => savePrefs({ translateQuality: "best" })}
+                      title="翻完再通读润色一遍，更自然"
+                    >
+                      精翻
+                    </button>
+                  </div>
+                </div>
+                <label className="check" title="开启后拿到外文字幕会自动发起翻译">
+                  <input
+                    type="checkbox"
+                    checked={prefs.autoTranslateOnTranscript}
+                    onChange={(e) => savePrefs({ autoTranslateOnTranscript: e.target.checked })}
+                  />
+                  <span>拿到外文字幕后自动精译</span>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

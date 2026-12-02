@@ -34,10 +34,31 @@
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
-  .settings {
+  .settings-view-page {
+    padding: 20px 22px 84px;
+  }
+  .settings-shell {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 12px;
+    gap: 20px;
+  }
+  .settings-nav {
+    position: static;
+  }
+  .settings-nav-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .settings-nav-sep {
+    display: none;
+  }
+  .s-row-inline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .s-inline-form {
+    flex: 1 1 auto;
   }
   .ai-workbench {
     grid-template-columns: 1fr;
@@ -51,37 +72,9 @@
     max-height: 170px;
     overflow-y: auto;
   }
-  .settings-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .settings-nav-list {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-  .settings-nav-foot {
-    width: auto;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 10px;
-  }
-  .shortcut-groups,
-  .reading-preview,
+  .asr-mode-grid,
   .two {
     grid-template-columns: 1fr;
-  }
-  .shortcut-col + .shortcut-col {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-  }
-  .reading-preview-lane + .reading-preview-lane {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    padding-left: 0;
-    padding-top: 10px;
   }
 }
 

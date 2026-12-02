@@ -339,6 +339,35 @@ pub struct NetworkReport {
     pub github_mirror: String,
 }
 
+/// Extracts a `Cookie` header from a Netscape `cookies.txt` jar for the given root domains.
+pub fn cookie_header_from_netscape(jar: &str, domains: &[&str]) -> Option<String> {
+    let mut pairs = Vec::new();
+    for raw in jar.lines() {
+        let line = raw.trim();
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 7 {
+            continue;
+        }
+        let domain = cols[0].trim_start_matches('.').to_ascii_lowercase();
+        let matched = domains
+            .iter()
+            .any(|suffix| domain == *suffix || domain.ends_with(&format!(".{suffix}")));
+        if !matched {
+            continue;
+        }
+        let name = cols[5].trim();
+        let value = cols[6].trim();
+        if !name.is_empty() && !value.is_empty() {
+            pairs.push(format!("{name}={value}"));
+        }
+    }
+    (!pairs.is_empty()).then(|| pairs.join("; "))
+}
+
 /// A proxy address without user credentials, safe to display and copy into feedback reports.
 pub fn redact_proxy(p: &str) -> String {
     match p.split_once("://") {
@@ -525,6 +554,19 @@ mod tests {
         );
         assert_eq!(github_release_urls("https://hf-mirror.com/foo"), vec!["https://hf-mirror.com/foo"]);
         set_github_mirror("").unwrap();
+    }
+
+    #[test]
+    fn extracts_cookies_by_root_domain() {
+        let jar = "# Netscape HTTP Cookie File\n\
+                   .youtube.com\tTRUE\t/\tTRUE\t0\tSID\tsid1\n\
+                   #HttpOnly_.www.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tli2\n\
+                   .example.com\tTRUE\t/\tFALSE\t0\tOTHER\tno\n";
+        assert_eq!(
+            cookie_header_from_netscape(jar, &["youtube.com"]).as_deref(),
+            Some("SID=sid1; LOGIN_INFO=li2")
+        );
+        assert_eq!(cookie_header_from_netscape(jar, &["bilibili.com"]), None);
     }
 
     #[test]

@@ -2,17 +2,19 @@ import { Component, lazy, memo, Suspense, useCallback, useEffect, useRef, useSta
 import { useShallow } from "zustand/react/shallow";
 import { BootSplash } from "./components/BootSplash";
 import { ConfirmHost } from "./components/ConfirmHost";
-import { HomeView, ShowView } from "./components/Lists";
+import { HomeView, ShowView, StarredView } from "./components/Lists";
 import { EpisodeView } from "./components/PlayerPanel";
 import { AudioEngine, cycleSubtitleMode, stepRate, toggleMute } from "./components/Players";
 import { SelectionTools } from "./components/SelectionTools";
 import { SettingsModal } from "./components/SettingsModal";
 import { ImportModal, MiniPlayer, Sidebar, SubscribeModal, Toast, TopBar } from "./components/Sidebar";
 import { Splitter } from "./components/Splitter";
+import { StatsView } from "./components/StatsView";
 import { UpdateModal } from "./components/UpdateModal";
 import { api } from "./lib/api";
 import { ask } from "./lib/confirm";
 import { SIDEBAR, triggerSidebarAnim, useLayout } from "./lib/layout";
+import { flushListen } from "./lib/listen";
 
 declare global {
   interface Window {
@@ -31,6 +33,9 @@ const MainContent = memo(function MainContent({ view }: { view: View }) {
     <main className="main">
       {view.kind !== "episode" && <TopBar />}
       {view.kind === "home" && <HomeView />}
+      {view.kind === "starred" && <StarredView />}
+      {view.kind === "stats" && <StatsView />}
+      {view.kind === "settings" && <SettingsModal />}
       {view.kind === "show" && <ShowView key={view.id} id={view.id} />}
       {view.kind === "episode" && <EpisodeView key={view.id} id={view.id} />}
     </main>
@@ -84,7 +89,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
 }
 
 function AppShell() {
-  const { ready, view, notice, setNotice, bootstrap, theme, lightTheme, darkTheme, subSize, chatSize } = useStore(
+  const { ready, view, notice, setNotice, bootstrap, theme, lightTheme, darkTheme, subSize, subOrder, chatSize } = useStore(
     useShallow((s) => ({
       ready: s.ready,
       view: s.view,
@@ -95,6 +100,7 @@ function AppShell() {
       lightTheme: s.prefs.lightTheme,
       darkTheme: s.prefs.darkTheme,
       subSize: s.prefs.subtitleSize,
+      subOrder: s.prefs.subtitleOrder,
       chatSize: s.prefs.chatSize,
     })),
   );
@@ -106,14 +112,27 @@ function AppShell() {
   const [splashPhase, setSplashPhase] = useState<"enter" | "exit" | "done">("enter");
   const [mountWorkspace, setMountWorkspace] = useState(false);
   const bootStartRef = useRef(typeof performance !== "undefined" ? performance.now() : Date.now());
+  const manualSplashRef = useRef(false);
   const skipSplash = useCallback(() => {
+    manualSplashRef.current = false;
     setMountWorkspace(true);
     setSplashPhase((p) => (p === "enter" ? "exit" : p));
   }, []);
 
   useEffect(() => {
+    const onReplay = () => {
+      manualSplashRef.current = true;
+      bootStartRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+      setMountWorkspace(true);
+      setSplashPhase("enter");
+    };
+    window.addEventListener("poddesk:replay-splash", onReplay);
+    return () => window.removeEventListener("poddesk:replay-splash", onReplay);
+  }, []);
+
+  useEffect(() => {
     if (!ready) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (!manualSplashRef.current && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       setMountWorkspace(true);
       setSplashPhase("done");
       return;
@@ -126,7 +145,10 @@ function AppShell() {
     const mountDelay = Math.max(0, 2040 - elapsed);
     const exitDelay = Math.max(0, 3050 - elapsed);
     const mountTimer = window.setTimeout(() => setMountWorkspace(true), mountDelay);
-    const exitTimer = window.setTimeout(() => setSplashPhase("exit"), exitDelay);
+    const exitTimer = window.setTimeout(() => {
+      manualSplashRef.current = false;
+      setSplashPhase("exit");
+    }, exitDelay);
     return () => {
       window.clearTimeout(mountTimer);
       window.clearTimeout(exitTimer);
@@ -150,6 +172,12 @@ function AppShell() {
       setBootError(err instanceof Error ? err.message : "连接本地服务失败");
     });
   }, [bootstrap]);
+
+  useEffect(() => {
+    const onPageHide = () => flushListen();
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -311,7 +339,7 @@ function AppShell() {
     <>
       {ready && mountWorkspace && (
         <div
-      className={`app sub-${subSize} chat-${chatSize} ${dockedOpen ? "" : "side-collapsed"} ${isEpisode ? "is-episode" : ""}`}
+      className={`app sub-${subSize} ${subOrder === "orig-first" ? "sub-orig-first" : ""} chat-${chatSize} ${dockedOpen ? "" : "side-collapsed"} ${isEpisode ? "is-episode" : ""}`}
       style={
         {
           "--sidebar-w": `${dockedOpen ? sidebar : 0}px`,
@@ -344,7 +372,6 @@ function AppShell() {
       <MiniPlayer />
       <AudioEngine />
       <SelectionTools />
-      <SettingsModal />
       <UpdateModal />
       <SubscribeModal />
       <ImportModal />

@@ -63,6 +63,31 @@ export interface Episode {
   showTitle?: string;
   touchedAt?: number;
   completed: boolean;
+  starred?: boolean;
+  starredAt?: number | null;
+}
+
+export interface ListenEntry {
+  day: string;
+  hour: number;
+  episodeId: string;
+  showId: string;
+  seconds: number;
+  translated: boolean;
+  showTitle: string;
+  kind: string;
+  cover: string;
+  episodeTitle: string;
+  video: boolean;
+  duration: number;
+  progress: number;
+  published: number;
+  completed?: boolean;
+}
+
+export interface DeskStatsSummary {
+  firstDay?: string | null;
+  questionsCount: number;
 }
 
 export interface Segment {
@@ -325,6 +350,7 @@ export const api = {
     return requestJson<Episode[]>(`/api/episodes?${qs.toString()}`);
   },
   recentEpisodes: () => requestJson<Episode[]>("/api/episodes/recent"),
+  starredEpisodes: () => requestJson<Episode[]>("/api/episodes/starred"),
   importText: (opts: { title?: string; text: string; format?: "auto" | "srt" | "vtt" | "txt" }) =>
     requestJson<ImportTextResult>("/api/episodes/import-text", {
       method: "POST",
@@ -361,6 +387,23 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ completed }),
     }),
+  setStarred: (id: string, starred: boolean) =>
+    requestJson<{ ok: boolean; episode: Episode }>(`/api/episodes/${encodeURIComponent(id)}/star`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ starred }),
+    }),
+  logListen: (id: string, seconds: number, translated: boolean) =>
+    requestJson<{ ok: boolean }>(`/api/episodes/${encodeURIComponent(id)}/listen`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seconds, translated }),
+      keepalive: true,
+    }),
+  getListens: (since = "") => {
+    const qs = since ? `?since=${encodeURIComponent(since)}` : "";
+    return requestJson<{ items: ListenEntry[]; desk?: DeskStatsSummary }>(`/api/stats/listens${qs}`);
+  },
   getTranscript: (id: string) => requestJson<Transcript | null>(`/api/episodes/${encodeURIComponent(id)}/transcript`),
   fetchOfficialTranscript: (id: string) =>
     requestJson<OfficialTranscriptResult>(`/api/episodes/${encodeURIComponent(id)}/transcript/official`, {

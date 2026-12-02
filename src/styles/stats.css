@@ -1,0 +1,322 @@
+/* ---- listening stats ("声音手账") ---- */
+.stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+/* Seamless open-canvas editorial sheet (zero heavy outer boxes) */
+.stats-section {
+  padding: 22px 0;
+  border-top: 1px solid var(--line);
+}
+
+.stats-masthead {
+  padding-bottom: 24px;
+}
+
+.stats-masthead-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.stats-kicker {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+}
+
+.stats-headline {
+  font-family: var(--font-serif);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-theme="dark"] .stats-headline {
+  font-weight: 560;
+}
+
+.stats-headline-accent {
+  color: var(--accent-text);
+}
+
+.stats-sub {
+  margin-top: 8px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.stats-copy-btn {
+  flex: none;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.stats-copy-btn:hover {
+  color: var(--text);
+  opacity: 1;
+}
+
+.stats-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+}
+
+.stats-metric {
+  padding: 0 22px;
+}
+
+.stats-metric:first-child {
+  padding-left: 0;
+}
+
+.stats-metric:last-child {
+  padding-right: 0;
+}
+
+.stats-metric + .stats-metric {
+  border-left: 1px solid var(--line);
+}
+
+.stats-metric-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.stats-metric-val {
+  margin-top: 5px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+:root[data-theme="dark"] .stats-metric-val {
+  font-weight: 560;
+}
+
+.stats-metric-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Section header shared by footprint & listening rhythm */
+.stats-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+  margin-bottom: 12px;
+}
+
+.stats-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stats-row-readout {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+.stats-dots {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.stats-dot-btn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: default;
+}
+
+.stats-dot-track {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stats-dot {
+  width: 3px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  opacity: 0.68;
+  transition: transform 0.14s var(--ease), height 0.14s var(--ease), background 0.14s var(--ease), opacity 0.14s var(--ease);
+}
+
+.stats-dots.is-sparse .stats-dot {
+  width: 4px;
+  height: 9px;
+}
+
+.stats-dot.active {
+  width: 3.5px;
+  height: calc(11px + var(--dot-i, 0.5) * 7px);
+  background: color-mix(in srgb, var(--accent) calc(45% + var(--dot-i, 0.5) * 55%), var(--panel));
+  opacity: 1;
+}
+
+.stats-dots.is-sparse .stats-dot.active {
+  width: 4.5px;
+}
+
+.stats-dot-btn:hover .stats-dot,
+.stats-dot-btn:focus-visible .stats-dot {
+  transform: scaleY(1.28);
+  opacity: 1;
+}
+
+.stats-dot-cap {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s var(--ease);
+}
+
+.stats-dot-btn:hover .stats-dot-cap,
+.stats-dot-cap.active {
+  color: var(--text-2);
+}
+
+/* Full-width frameless listening rhythm horizon */
+.stats-horizon-wrap {
+  position: relative;
+  margin-top: 4px;
+}
+
+.stats-horizon-svg {
+  display: block;
+  width: 100%;
+  height: 86px;
+  overflow: visible;
+}
+
+.stats-horizon-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: left 0.14s var(--ease), top 0.14s var(--ease), transform 0.14s var(--ease);
+}
+
+.stats-horizon-dot.active {
+  transform: translate(-50%, -50%) scale(1.2);
+}
+
+.stats-horizon-hit {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+}
+
+.stats-horizon-hit button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.stats-horizon-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 6px;
+  padding: 0 2px;
+}
+
+.stats-rhythm-note {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.stats-colophon {
+  margin-top: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted);
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-empty {
+  max-width: 520px;
+  margin: 56px auto;
+  padding: 12px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.stats-empty-wave {
+  width: 210px;
+  height: 46px;
+  color: var(--line-strong);
+}
+
+.stats-empty h2 {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .stats-metrics {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .stats-metric {
+    padding: 0;
+  }
+  .stats-metric + .stats-metric {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+  }
+}

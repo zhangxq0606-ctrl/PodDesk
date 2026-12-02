@@ -47,6 +47,14 @@ pub async fn recent_episodes(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+pub async fn starred_episodes(State(state): State<Arc<AppState>>) -> Response {
+    let conn = state.db_lock();
+    match db::list_starred_episodes(&conn, 300) {
+        Ok(eps) => Json(eps).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 fn spawn_episode_pub_backfill(state: Arc<AppState>, ep_id: String, video_id: String) {
     let key = format!("ep:{ep_id}");
     {
@@ -199,6 +207,68 @@ pub async fn set_completed(
     }
 }
 
+#[derive(Deserialize)]
+pub struct StarredBody {
+    starred: bool,
+}
+
+pub async fn set_starred(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<StarredBody>,
+) -> Response {
+    let conn = state.db_lock();
+    match db::set_starred(&conn, &id, body.starred) {
+        Ok(Some(ep)) => Json(json!({ "ok": true, "episode": ep })).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "单集不存在"),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListenBody {
+    seconds: f64,
+    #[serde(default)]
+    translated: bool,
+}
+
+pub async fn record_listen(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ListenBody>,
+) -> Response {
+    if !body.seconds.is_finite() || body.seconds <= 0.0 {
+        return Json(json!({ "ok": true })).into_response();
+    }
+    let conn = state.db_lock();
+    let show_id = match db::get_episode(&conn, &id) {
+        Ok(Some(ep)) => ep.show_id,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "单集不存在"),
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match db::log_listen(&conn, &id, &show_id, body.seconds, body.translated) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListensQuery {
+    since: Option<String>,
+}
+
+pub async fn list_listens(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ListensQuery>,
+) -> Response {
+    let since = q.since.as_deref().unwrap_or("");
+    let conn = state.db_lock();
+    match (db::listens_since(&conn, since), db::desk_stats(&conn)) {
+        (Ok(items), Ok(desk)) => Json(json!({ "items": items, "desk": desk })).into_response(),
+        (Err(e), _) | (_, Err(e)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 pub async fn get_transcript(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
     let conn = state.db_lock();
     match db::get_transcript(&conn, &id) {
@@ -207,32 +277,14 @@ pub async fn get_transcript(State(state): State<Arc<AppState>>, AxumPath(id): Ax
     }
 }
 
-pub(crate) async fn resolve_youtube_video_info(
-    state: &AppState,
-    video_id: &str,
+pub(crate) fn merge_youtube_video_info(
+    primary: Result<youtube::VideoInfo, String>,
+    ytdlp_res: Result<youtube::VideoInfo, String>,
     need_tracks: bool,
 ) -> Result<youtube::VideoInfo, String> {
-    let primary = youtube::video_info(video_id).await;
-    let should_try_ytdlp = match &primary {
-        Ok(info) => need_tracks && info.tracks.is_empty(),
-        Err(_) => true,
-    };
-    if !should_try_ytdlp {
-        return primary.map_err(|e| e.to_string());
-    }
-    let data = state.data_dir.clone();
-    let yt_login = state.yt_login.clone();
-    let vid = video_id.to_string();
-    let ytdlp_res = asr::with_ytdlp(&state.data_dir, move |bin| {
-        let d = data.clone();
-        let v = vid.clone();
-        let login = yt_login.clone();
-        async move { asr::youtube_video_info(&d, &bin, &v, login).await }
-    })
-    .await;
     match (primary, ytdlp_res) {
         (Ok(base), Ok(extra)) => {
-            if !extra.tracks.is_empty() {
+            if !extra.tracks.is_empty() || (!base.player_ok && extra.player_ok) {
                 Ok(youtube::VideoInfo {
                     title: if base.title.is_empty() { extra.title } else { base.title },
                     author: if base.author.is_empty() { extra.author } else { base.author },
@@ -245,15 +297,49 @@ pub(crate) async fn resolve_youtube_video_info(
                     },
                     tracks: extra.tracks,
                     original_language: base.original_language.or(extra.original_language),
+                    player_ok: extra.player_ok,
                 })
             } else {
                 Ok(base)
             }
         }
-        (Ok(base), Err(_)) => Ok(base),
+        (Ok(base), Err(ytdlp_err)) => {
+            if need_tracks && base.tracks.is_empty() && !base.player_ok {
+                Err(ytdlp_err)
+            } else {
+                Ok(base)
+            }
+        }
         (Err(_), Ok(extra)) => Ok(extra),
-        (Err(e), Err(_)) => Err(e.to_string()),
+        (Err(e), Err(_)) => Err(e),
     }
+}
+
+pub(crate) async fn resolve_youtube_video_info(
+    state: &AppState,
+    video_id: &str,
+    need_tracks: bool,
+) -> Result<youtube::VideoInfo, String> {
+    let primary = youtube::video_info(video_id).await.map_err(|e| e.to_string());
+    let should_try_ytdlp = match &primary {
+        Ok(info) => need_tracks && info.tracks.is_empty(),
+        Err(_) => true,
+    };
+    if !should_try_ytdlp {
+        return primary;
+    }
+    let data = state.data_dir.clone();
+    let yt_login = state.yt_login.clone();
+    let vid = video_id.to_string();
+    let ytdlp_res = asr::with_ytdlp(&state.data_dir, move |bin| {
+        let d = data.clone();
+        let v = vid.clone();
+        let login = yt_login.clone();
+        async move { asr::youtube_video_info(&d, &bin, &v, login).await }
+    })
+    .await
+    .map_err(|e| e.to_string());
+    merge_youtube_video_info(primary, ytdlp_res, need_tracks)
 }
 
 pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
@@ -312,7 +398,7 @@ pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumP
         let Some(chosen) = youtube::choose(&info.tracks, info.original_language.as_deref(), youtube::script_hint(&ep.title)).cloned() else {
             return api_error(StatusCode::NOT_FOUND, "该视频暂无可用的官方字幕");
         };
-        let raw = match youtube::fetch_track(&chosen).await {
+        let raw = match youtube::fetch_track_with_fallback(&chosen, &state.data_dir, state.yt_login.as_deref()).await {
             Ok(s) => s,
             Err(e) => return api_error(StatusCode::BAD_GATEWAY, e.to_string()),
         };
@@ -329,7 +415,9 @@ pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumP
 
         let mut aligned_zh: Option<Vec<Option<String>>> = None;
         if let Some(zh_track) = youtube::official_chinese(&info.tracks, &chosen.language).cloned() {
-            if let Ok(zh_raw) = youtube::fetch_track(&zh_track).await {
+            if let Ok(zh_raw) =
+                youtube::fetch_track_with_fallback(&zh_track, &state.data_dir, state.yt_login.as_deref()).await
+            {
                 let items = youtube::align(&tr.segments, &transcript::clean(zh_raw));
                 let covered = items.iter().filter(|x| x.is_some()).count();
                 if covered * 2 >= tr.segments.len() {
@@ -942,6 +1030,45 @@ mod tests {
         assert_eq!(allowed_media_ext("talk.m4a").as_deref(), Some("m4a"));
         assert_eq!(allowed_media_ext("video.mp4").as_deref(), Some("mp4"));
         assert_eq!(allowed_media_ext("script.exe"), None);
+    }
+
+    #[test]
+    fn merge_youtube_video_info_surfaces_ytdlp_error_when_primary_had_no_playable_player() {
+        let meta_only = youtube::VideoInfo {
+            title: "Demo".into(),
+            author: "Ch".into(),
+            duration: None,
+            published: None,
+            description: String::new(),
+            tracks: vec![],
+            original_language: None,
+            player_ok: false,
+        };
+        let err = merge_youtube_video_info(
+            Ok(meta_only.clone()),
+            Err("YouTube 触发了「确认不是机器人」校验".into()),
+            true,
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("机器人"));
+
+        // When adding an episode (need_tracks = false), keep metadata so the item still enters library.
+        assert!(merge_youtube_video_info(Ok(meta_only), Err("bot".into()), false).is_ok());
+
+        // When primary player succeeded cleanly with 0 tracks, keep Ok so caller reports captionless video.
+        let playable_no_subs = youtube::VideoInfo {
+            title: "No Subs".into(),
+            author: "Ch".into(),
+            duration: Some(60.0),
+            published: None,
+            description: String::new(),
+            tracks: vec![],
+            original_language: None,
+            player_ok: true,
+        };
+        let kept = merge_youtube_video_info(Ok(playable_no_subs), Err("timeout".into()), true).unwrap();
+        assert!(kept.tracks.is_empty());
     }
 
     #[tokio::test]

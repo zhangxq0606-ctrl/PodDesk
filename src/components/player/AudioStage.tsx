@@ -5,14 +5,38 @@ import { toSubtitleTime, useSubAlign } from "../../lib/subAlign";
 import { useStore } from "../../store";
 import { activeSegIndex } from "./playerUtils";
 
+function renderAudioCue(
+  line: { orig?: string; zh?: string },
+  mode: "bilingual" | "translation" | "original",
+  origFirst: boolean,
+) {
+  const showZh = Boolean(line.zh && mode !== "original");
+  const showOrig = Boolean(line.orig && (mode !== "translation" || !line.zh));
+  if (origFirst) {
+    return (
+      <>
+        {showOrig && <p className="sub-zh">{line.orig}</p>}
+        {showZh && <p className={showOrig ? "sub-orig" : "sub-zh"}>{line.zh}</p>}
+      </>
+    );
+  }
+  return (
+    <>
+      {showZh && <p className="sub-zh">{line.zh}</p>}
+      {showOrig && <p className={showZh ? "sub-orig" : "sub-zh"}>{line.orig}</p>}
+    </>
+  );
+}
+
 export function AudioSubtitles({ ep }: { ep: Episode }) {
   const transcript = useJobs((s) => s.transcripts[ep.id]);
   const items = useJobs((s) => s.translations[ep.id]?.items);
   const time = useStore((s) => (s.current?.id === ep.id ? s.time : 0));
   const offset = useSubAlign((s) => s.offsets[ep.id] ?? 0);
   const rawMode = useStore((s) => s.prefs.subtitleMode);
+  const subtitleOrder = useStore((s) => s.prefs.subtitleOrder);
   const mode = rawMode === "off" ? "bilingual" : rawMode;
-  const showNext = useStore((s) => s.prefs.audioNextLine);
+  const origFirst = subtitleOrder === "orig-first";
 
   if (!transcript || !transcript.segments.length) return null;
   const subTime = toSubtitleTime(time, offset);
@@ -54,13 +78,11 @@ export function AudioSubtitles({ ep }: { ep: Episode }) {
   return (
     <div className="asub notranslate" translate="no" aria-live="off">
       <div key={`${i}-${k}`} className="asub-line now">
-        {nowLine.zh && mode !== "original" && <p className="sub-zh">{nowLine.zh}</p>}
-        {(mode !== "translation" || !nowLine.zh) && <p className="sub-orig">{nowLine.orig}</p>}
+        {renderAudioCue(nowLine, mode, origFirst)}
       </div>
-      {showNext && nextLine && (
+      {nextLine && (
         <div className="asub-line next" aria-hidden>
-          {nextLine.zh && mode !== "original" && <p className="sub-zh">{nextLine.zh}</p>}
-          {(mode !== "translation" || !nextLine.zh) && <p className="sub-orig">{nextLine.orig}</p>}
+          {renderAudioCue(nextLine, mode, origFirst)}
         </div>
       )}
     </div>
