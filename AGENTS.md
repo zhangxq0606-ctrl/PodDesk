@@ -16,6 +16,7 @@
 | 生命周期、已验证能力与阻塞 | `docs/PROGRESS.md` |
 | 活跃 Goal | `docs/PROGRESS.md` 的 `active_goal` 指针；为空时不读取 `goals/` |
 | 对外版本更新日志 | `CHANGELOG.md` |
+| 官网与参赛展示页 | `website/`（官网，Cloudflare Pages）与 `competition-site/`（静态展示页，不触发主仓 CI） |
 
 ## 工作路径
 
@@ -27,14 +28,12 @@
 ## 验证入口
 
 - 安装：Node 版本以根目录 `.nvmrc` 为准、Rust 版本以根目录 `rust-toolchain.toml`（`stable`，`Cargo.toml` 声明 `rust-version = "1.85"`）为准；根目录执行 `npm ci` 或 `npm install`（当前 `package-lock.json` 含 `registry.npmmirror.com` 解析地址以适配国内无代理环境；增删依赖后需核对同时保留 `darwin-arm64` 与 `win32-x64-msvc` 可选包）；Rust 依赖由 `cargo build` / `cargo test` 在 `server/` 与 `desktop/` 自动拉取通过
-- 构建：`npm run build`（项目根目录 `tsc --noEmit && vite build`）、`cargo build --manifest-path server/Cargo.toml` 与 `npm run tauri:build`（项目根目录，Windows 构建 `podcast-desk-desktop.exe` 及 NSIS 安装包，macOS 构建 `.app` 与 `.dmg`）
-- 测试：`cargo test --manifest-path server/Cargo.toml`、`npm run test`（项目根目录，Vitest）、`npm run typecheck`（项目根目录）与 `npm run version:check`（校验 `package.json`、`desktop/tauri.conf.json`、两个 `Cargo.toml` 与 `website/index.html` 共 5 处版本一致；发版校验可加 `-- --tag vX.Y.Z`）
+- 构建：`npm run build`（项目根目录 `tsc --noEmit && vite build` 并校验 `dist/` 无实验室残留 `LAB_HITS=0`）、`cargo build --manifest-path server/Cargo.toml` 与 `npm run tauri:build`（项目根目录，Windows 构建 `podcast-desk-desktop.exe` 及 NSIS 安装包，macOS 构建 `.app` 与 `.dmg`）
+- 测试：`cargo test --manifest-path server/Cargo.toml`、`npm run test`（项目根目录，Vitest，含对比度与前端红线守卫）、`npm run typecheck`（项目根目录）与 `npm run version:check`（校验 `package.json`、`desktop/tauri.conf.json`、两个 `Cargo.toml` 与 `website/index.html` 共 5 处版本一致；发版校验可加 `-- --tag vX.Y.Z`）
 - 持续集成与发版：`.github/workflows/ci.yml` 在 GitHub Actions 对 `web`、`windows-latest` 与 `macos-26`（arm64）执行自动体检（跳过纯文档与 `website/` 改动，含 Rust 缓存）；`.github/workflows/release.yml` 在推送 `v*.*.*` 标签时校验全仓版本并并行产出 Win `.exe` 与 Mac `.dmg` Release 草稿
 - 运行：桌面端安装产物（Windows 数据存 `%LOCALAPPDATA%\podcast-desk`，macOS 存 `~/Library/Application Support/podcast-desk`）或 CLI 服务模式（`cargo run --manifest-path server/Cargo.toml -- --no-open`，默认绑定 `127.0.0.1:14327`）
 
-每项验证入口只能是：真实且已验证的命令、`待建立`，或`不适用（原因）`。Foundation 退出前，所有适用命令必须实测；不适用项必须保留原因。
-
-生命周期结构检查使用共享技能中的 `python ~/.agents/skills/project-lifecycle/scripts/validate_project_scaffold.py <项目根目录> --product docs/PROJECT.md --architecture docs/ARCHITECTURE.md --progress docs/PROGRESS.md`（Windows 如 `C:\Users\qqmin06\.agents\skills\project-lifecycle\scripts\validate_project_scaffold.py D:\project\podcast-desk --product docs/PROJECT.md --architecture docs/ARCHITECTURE.md --progress docs/PROGRESS.md`）；不复制脚本到项目中。
+每项验证入口均为真实已验证命令。生命周期结构检查使用共享技能中的 `python ~/.agents/skills/project-lifecycle/scripts/validate_project_scaffold.py <项目根目录> --product docs/PROJECT.md --architecture docs/ARCHITECTURE.md --progress docs/PROGRESS.md`（Windows 如 `C:\Users\qqmin06\.agents\skills\project-lifecycle\scripts\validate_project_scaffold.py D:\project\podcast-desk --product docs/PROJECT.md --architecture docs/ARCHITECTURE.md --progress docs/PROGRESS.md`）；不复制脚本到项目中。
 
 ## 项目特有约束
 

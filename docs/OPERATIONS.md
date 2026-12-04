@@ -39,12 +39,7 @@
    cargo check --manifest-path desktop/Cargo.toml
    ```
    确认前后端两份 `Cargo.lock` 同步刷新到 `<X.Y.Z>`。
-2. **核对官网与本地全检**：若安装包体积或平台指引有变化，同步微调 [website/index.html](../website/index.html) 中 `RELEASE` 配置区的体积说明；随后逐项核对官网静态备用下载链接（JS 未加载时用户点到的正是这组静态兜底值，必须与 `RELEASE` 及本次版本一致）：
-   - **`RELEASE` 配置区**：`version`、`winFileName`、`macFileName`、`winDownloadUrl`、`macDownloadUrl` 均为本次 `<X.Y.Z>`，文件名与 Release 实际附件逐一对应。
-   - **按钮静态 `href` / `download`**：`/dl/v<X.Y.Z>/PodDesk_<X.Y.Z>_x64-setup.exe` 与 `/dl/v<X.Y.Z>/PodDesk_<X.Y.Z>_aarch64.dmg`，`download` 属性名须与 `RELEASE.winFileName` / `RELEASE.macFileName` 完全相同。
-   - **ghfast.top 镜像**：须为 `https://ghfast.top/` 直接拼接完整 GitHub 原链，版本段与文件名不得缺 `v`、不得重复前缀。
-   - **GitHub 原链**：须为 `https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v<X.Y.Z>/PodDesk_<X.Y.Z>_…`。
-   - **Windows / macOS 大小标签**：`RELEASE.winSizeLabel` 与 `RELEASE.macSizeLabel` 要和页面静态兜底文案一致，且与 Release 附件实际体积相符（`version:check` 不校验体积，只能人工比对）。
+2. **核对官网与本地全检**：`npm run version:sync <X.Y.Z>` 与 `npm run version:check` 已自动同步并校验 [website/index.html](../website/index.html) 的 `RELEASE` 版本、静态 `href`/`download`、`ghfast.top` 与 GitHub 原链；人工只需同步更新 `RELEASE.winSizeLabel` / `RELEASE.macSizeLabel` 与页面静态体积标签，确保与实际 Release 附件体积相符。
 
    然后执行本地全量校验：
    ```bash

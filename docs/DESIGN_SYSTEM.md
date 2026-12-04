@@ -89,4 +89,4 @@
 ## 6. 开发态对比实验室边界
 
 - 热切对比工具 [src/dev/ThemeLabBar.tsx](../src/dev/ThemeLabBar.tsx) 仅在 `import.meta.env.DEV && ?lab=1` 条件下通过 `React.lazy` 延迟加载，**严禁在静态模块顶层引入**。
-- 每次修改构建后，生产产物 `dist/` 扫描 `ThemeLabBar|data-lab|theme-lab-bar` **必须保持 `0` 命中（`LAB_HITS=0`）**。
+- `npm run test`（[guardrails.test.ts](../src/lib/__tests__/guardrails.test.ts)）已自动守卫 `--font-serif` 禁裸 `serif` 结尾与 `src/dev/` 静态隔离；`npm run build`（[check-dist.mjs](../scripts/check-dist.mjs)）已自动校验 `dist/` 零命中（`LAB_HITS=0`）。
