@@ -31,6 +31,11 @@ pub async fn save_settings(
         if let Err(e) = net::set_github_mirror(m) {
             return api_error(StatusCode::BAD_REQUEST, e.to_string());
         }
+        // Mirror changes affect every binary download (yt-dlp, CrispASR, app updates);
+        // log the fact so operators can spot an unauthorized rewrite in hindsight.
+        if !m.trim().is_empty() {
+            eprintln!("注意：GitHub 镜像设置变更为 {}", m.trim());
+        }
     }
     {
         let conn = state.db_lock();

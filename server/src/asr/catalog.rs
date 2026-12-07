@@ -37,6 +37,9 @@ pub struct ModelSpec {
     pub repo: &'static str,
     pub file: &'static str,
     pub size_mb: u32,
+    /// SHA-256 of the GGUF file on Hugging Face (the LFS blob OID), verified after
+    /// download so a poisoned mirror cannot swap model weights.
+    pub sha256: &'static str,
     pub note: &'static str,
     pub license: &'static str,
     pub supports_context: bool,
@@ -55,6 +58,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: "cstr/sensevoice-small-GGUF",
         file: "sensevoice-small-q8_0.gguf",
         size_mb: 240,
+        sha256: "6b84003db9da214c129bcdbb1c471d25b211775a905aecb253dd23aebf18b7f4",
         note: "纯 CPU 轻薄本默认 · 体积小速度快，适合日常中英播客快速出稿",
         license: "FunASR Model License v1.1（按需在线下载，使用需保留 FunAudioLLM/SenseVoiceSmall 署名）",
         supports_context: false,
@@ -67,6 +71,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: "cstr/qwen3-asr-0.6b-GGUF",
         file: "qwen3-asr-0.6b-q4_k.gguf",
         size_mb: 602,
+        sha256: "f63771c02dfa486d9399d41ab6ab8cd2d8ca24e077cd32130ea1f67f4fd8dade",
         note: "GPU 均衡推荐 · 中英混说与标点更自然，支持 Show Notes 术语上下文与 30 语种/22 方言",
         license: "Apache-2.0",
         supports_context: true,
@@ -79,6 +84,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: "cstr/qwen3-asr-1.7b-GGUF",
         file: "qwen3-asr-1.7b-q5_k.gguf",
         size_mb: 1664,
+        sha256: "9cdbd60d9a4682ac6214473c4ffebdc2d6ee0c13b1ba1e8b830f25c9132468e9",
         note: "高配独显可选 · 复杂长对话、专业术语与口音识别最稳",
         license: "Apache-2.0",
         supports_context: true,
@@ -87,6 +93,8 @@ pub const MODELS: &[ModelSpec] = &[
 
 pub const VAD_REPO: &str = "ggml-org/whisper-vad";
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
+/// SHA-256 (Hugging Face LFS blob OID) of `ggml-silero-v6.2.0.bin`.
+pub const VAD_SHA256: &str = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987";
 
 pub fn normalize_model_id(id: &str) -> &str {
     match id.trim() {
@@ -158,7 +166,13 @@ pub async fn download_vad_model(
     for host in hosts {
         let url = format!("https://{host}/{VAD_REPO}/resolve/main/{VAD_FILE}");
         match download(&url, &dest, cancel, &mut progress).await {
-            Ok(()) => return Ok(dest),
+            Ok(()) => match crate::integrity::verify_sha256(&dest, VAD_SHA256) {
+                Ok(()) => return Ok(dest),
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return Err(e);
+                }
+            },
             Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => err = e,
         }
@@ -461,7 +475,13 @@ pub async fn download_model(
     for host in hosts {
         let url = format!("https://{host}/{}/resolve/main/{}", m.repo, m.file);
         match download(&url, &dest, cancel, &mut progress).await {
-            Ok(()) => return Ok(dest),
+            Ok(()) => match crate::integrity::verify_sha256(&dest, m.sha256) {
+                Ok(()) => return Ok(dest),
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return Err(e);
+                }
+            },
             Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => err = e,
         }
@@ -483,6 +503,15 @@ mod tests {
         }
         assert!(!is_supported_gguf("qwen3-asr-0.6b-q4_k-imatrix.gguf"));
         assert!(!is_supported_gguf("ggml-large-v3.bin"));
+    }
+
+    #[test]
+    fn every_catalog_model_pins_a_well_formed_sha256() {
+        for m in MODELS {
+            assert!(m.sha256.len() == 64, "{}: digest length", m.id);
+            assert!(m.sha256.chars().all(|c| c.is_ascii_hexdigit()), "{}: digest charset", m.id);
+        }
+        assert_eq!(VAD_SHA256.len(), 64);
     }
 
     #[test]

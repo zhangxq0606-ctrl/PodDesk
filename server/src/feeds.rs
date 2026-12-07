@@ -177,6 +177,10 @@ pub async fn resolve(input: &str) -> Result<Source> {
     } else {
         format!("https://{input}")
     };
+    // SSRF guard: the pasted URL is fully user-controlled. Refuse loopback /
+    // private / metadata targets before this function fetches anything, and
+    // re-check after redirects (net::get follows them internally).
+    crate::ssrf::ensure_public_http_url(&url).await?;
     if let Some(target) = crate::bilibili::parse_url(&url) {
         return Ok(Source::BilibiliVideo(target));
     }
@@ -232,6 +236,9 @@ pub async fn resolve(input: &str) -> Result<Source> {
     }
     let res = net::get(&url).await?;
     let final_url = res.url().as_str().to_string();
+    // Redirect re-check: the entry URL was public, but a 302 could have landed
+    // on an internal address; net::get follows redirects transparently.
+    crate::ssrf::ensure_public_http_url(&final_url).await?;
     let content_type = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)

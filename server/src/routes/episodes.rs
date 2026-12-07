@@ -916,6 +916,12 @@ pub async fn episode_audio_proxy(
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return api_error(StatusCode::BAD_REQUEST, "该单集不是远程音频地址");
     }
+    // SSRF guard: audio_url comes from feed data, which a malicious feed could
+    // point at loopback/private/metadata addresses. Resolve and refuse before
+    // we ever fetch, then re-check after redirects.
+    if let Err(e) = crate::ssrf::ensure_public_http_url(trimmed).await {
+        return api_error(StatusCode::FORBIDDEN, e.to_string());
+    }
     let range_header = req_headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -936,6 +942,9 @@ pub async fn episode_audio_proxy(
         };
         let status = res.status();
         if status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Err(e) = crate::ssrf::ensure_public_response_url(&res).await {
+                return api_error(StatusCode::FORBIDDEN, e.to_string());
+            }
             return build_stream_proxy_response(res, fallback_ct);
         }
     }

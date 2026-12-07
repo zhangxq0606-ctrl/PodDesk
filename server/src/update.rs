@@ -432,6 +432,7 @@ fn sha256_file_blocking(path: &Path) -> Result<(String, u64)> {
 async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Result<String> {
     let urls = update_asset_urls(tag, "SHA256SUMS.txt", has_proxy, custom_mirror);
     let mut last_err = anyhow!("无法获取安装包校验清单");
+    let mut first_hash: Option<String> = None;
     for url in &urls {
         let resp = tokio::time::timeout(
             Duration::from_secs(10),
@@ -442,9 +443,28 @@ async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, cus
             Ok(Ok(r)) if r.status().is_success() => match r.text().await {
                 Ok(text) => {
                     if let Some(hash) = parse_sha256_entry(&text, file_name) {
-                        return Ok(hash);
+                        // Cross-check: every channel we can reach must agree on the
+                        // digest. A mirror serving different bytes than another
+                        // channel for the same release is either stale or poisoned;
+                        // both warrant refusal. Remaining risk: a single-channel
+                        // compromise where the other channels are unreachable
+                        // (documented residual risk, see AGENTS privacy notes).
+                        match &first_hash {
+                            None => {
+                                first_hash = Some(hash);
+                            }
+                            Some(agreed) if hash.eq_ignore_ascii_case(agreed) => {}
+                            Some(agreed) => {
+                                return Err(anyhow!(
+                                    "更新包校验清单不一致：{url} 给出 {hash}，\
+                                     而先前校验通道给出 {agreed}。安装已中止，\
+                                     请稍后重试或到 GitHub Releases 页面手动核对 SHA256SUMS.txt。"
+                                ));
+                            }
+                        }
+                    } else {
+                        last_err = anyhow!("校验清单中未找到 {file_name}");
                     }
-                    last_err = anyhow!("校验清单中未找到 {file_name}");
                 }
                 Err(e) => last_err = anyhow!("读取校验清单失败：{e}"),
             },
@@ -453,7 +473,10 @@ async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, cus
             Err(_) => last_err = anyhow!("请求校验清单超时"),
         }
     }
-    Err(last_err)
+    match first_hash {
+        Some(h) => Ok(h),
+        None => Err(last_err),
+    }
 }
 
 async fn cleanup_stale_updates(dir: &Path, keep_file: &str) {

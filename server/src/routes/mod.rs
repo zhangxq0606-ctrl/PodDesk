@@ -93,6 +93,81 @@ pub(crate) fn is_local_origin(origin: &HeaderValue) -> bool {
         || s.starts_with("http://localhost:")
         || s == "http://127.0.0.1"
         || s == "http://localhost"
+        || s == "tauri://localhost"
+}
+
+/// True when the `Host` header points at this machine's loopback interface.
+/// Guarding `Host` (not just `Origin`) is what blocks DNS rebinding: a rebound
+/// domain resolves to 127.0.0.1 but still sends the attacker's hostname here.
+pub(crate) fn is_local_host(host: &HeaderValue) -> bool {
+    let Ok(h) = host.to_str() else { return false };
+    let h = h.trim();
+    // Bare IPv6 loopback has no port; short-circuit before the `name:port` split,
+    // whose "digits after the last colon" rule would otherwise misread `::1`.
+    if h == "::1" {
+        return true;
+    }
+    // Split off the port only for bracketed IPv6 (`[::1]:14327`) or plain
+    // `name:port` shapes; a bare `::1` must survive intact.
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((literal, after)) => {
+                // `[::1]` or `[::1]:port` — the literal alone decides.
+                return {
+                    let _ = after;
+                    literal == "::1"
+                };
+            }
+            None => h,
+        }
+    } else {
+        match h.rsplit_once(':') {
+            // `name:port` — strip the port when what follows the last colon is digits.
+            Some((n, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => n,
+            // Bare IPv6 (`::1`) or bare name (`localhost`) — no port to strip.
+            _ => h,
+        }
+    };
+    let name = name.trim_start_matches('[').trim_end_matches(']');
+    name.eq_ignore_ascii_case("127.0.0.1")
+        || name.eq_ignore_ascii_case("localhost")
+        || name == "::1"
+}
+
+/// Rejects requests whose `Host` header does not name the local loopback.
+/// Tauri's WebView may talk to the local server with either an HTTP origin on
+/// loopback or `tauri://localhost`; both are allowed via [`is_local_origin`],
+/// and browsers omit `Origin` for plain top-level navigations, which CORS
+/// ignores anyway. Requests with no `Host` header at all are rejected.
+pub(crate) async fn enforce_local_host(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if let Some(reason) = host_violation(&req) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": reason })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// The human-readable rejection reason when the Host header is not loopback,
+/// or `None` when the request may proceed. Split from the middleware so tests
+/// can exercise it without a full router stack.
+pub(crate) fn host_violation(req: &axum::extract::Request) -> Option<String> {
+    let ok = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .map(is_local_host)
+        .unwrap_or(false);
+    if ok {
+        return None;
+    }
+    Some("请求被拒绝：Host 头不是本机回环地址（127.0.0.1 / localhost）。\
+          这是 PodDesk 防止 DNS rebinding 攻击的保护；若你是本机用户，\
+          请用 http://127.0.0.1:<端口> 打开工作台。".to_string())
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -167,7 +242,10 @@ pub fn router(state: Arc<AppState>, dist_dir: Option<PathBuf>) -> Router {
         .route("/api/events/ping", get(ping_sse))
         .nest_service("/api/media", ServeDir::new(media_dir))
         .with_state(state)
-        .layer(cors);
+        .layer(cors)
+        // Host guard runs inside CORS so blocked requests still get CORS headers
+        // (browsers then surface the failure as a normal fetch error, not an opaque one).
+        .layer(axum::middleware::from_fn(enforce_local_host));
 
     if let Some(dir) = dist_dir {
         let index = dir.join("index.html");
@@ -224,7 +302,9 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
         "version": env!("CARGO_PKG_VERSION"),
         "port": state.port,
         "db": "ok",
-        "dataDir": state.data_dir.to_string_lossy(),
+        // Only the folder name is exposed, not the absolute path: a malicious local
+        // page has no business learning where the user's data directory lives.
+        "dataDir": state.data_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "podcast-desk".into()),
         "shows": shows_count,
         "configuredProxy": net::proxy(),
         "effectiveProxy": net::effective_proxy(),
@@ -397,11 +477,67 @@ async fn ping_sse() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
 mod tests {
     use super::*;
 
+    async fn health_probe() -> &'static str {
+        "ok"
+    }
+
     #[test]
     fn allows_only_localhost_origins() {
         assert!(is_local_origin(&HeaderValue::from_static("http://127.0.0.1:1420")));
         assert!(is_local_origin(&HeaderValue::from_static("http://localhost:14327")));
+        assert!(is_local_origin(&HeaderValue::from_static("tauri://localhost")));
         assert!(!is_local_origin(&HeaderValue::from_static("https://evil.example.com")));
+    }
+
+    #[test]
+    fn local_host_guard_accepts_loopback_names_only() {
+        let ok = |s: &str| is_local_host(&HeaderValue::from_str(s).unwrap());
+        assert!(ok("127.0.0.1:14327"));
+        assert!(ok("127.0.0.1"));
+        assert!(ok("localhost:14327"));
+        assert!(ok("LOCALHOST"));
+        assert!(ok("127.0.0.1:14328")); // port drift while probing free ports
+        assert!(ok("[::1]:14327"));
+        assert!(ok("::1"));
+        assert!(!ok("evil.example.com"));
+        assert!(!ok("127.0.0.1.evil.example.com"));
+        assert!(!ok("localhost.evil.example.com:14327"));
+        assert!(!ok("2130706433")); // decimal encoding of 127.0.0.1
+        assert!(!ok("0177.0.0.1")); // octal encoding
+        assert!(!ok("0x7f.0.0.1")); // hex encoding
+        assert!(!ok("127.1")); // shorthand loopback
+        assert!(!ok("internal.local"));
+    }
+
+    #[tokio::test]
+    async fn middleware_rejects_rebound_host_and_missing_host() {
+        use axum::body::Body;
+        use axum::http::Request;
+
+        async fn drive(host: Option<&str>) -> Response {
+            let mut req = Request::builder().uri("/api/health").body(Body::empty()).unwrap();
+            if let Some(h) = host {
+                req.headers_mut().insert(axum::http::header::HOST, HeaderValue::from_str(h).unwrap());
+            }
+            host_violation(&req).map(|reason| {
+                (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response()
+            }).unwrap_or_else(|| StatusCode::OK.into_response())
+        }
+
+        // Normal loopback request passes through.
+        let res = drive(Some("127.0.0.1:14327")).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // DNS-rebound attacker domain is blocked with a human-readable reason.
+        let res = drive(Some("attacker.rebind.example")).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("DNS rebinding"), "body was: {text}");
+
+        // A request without any Host header is rejected too (HTTP/1.0 edge case).
+        let res = drive(None).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

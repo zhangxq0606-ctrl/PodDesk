@@ -519,6 +519,22 @@ pub async fn install_crispasr_variant(
     let orig_url = format!("https://github.com/CrispStrobe/CrispASR/releases/download/{CRISPASR_VERSION}/{asset}");
     let urls = crate::net::github_release_urls(&orig_url);
     super::download_from_candidates(&urls, &archive, cancel, progress).await?;
+    // Reject archives whose bytes do not match the release-published SHA-256 before
+    // anything is extracted or executed — this is the mirror-poisoning guard.
+    if let Some(expected) = crate::integrity::crispasr_expected_sha256(asset) {
+        if let Err(e) = crate::integrity::verify_sha256(&archive, expected) {
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err(e);
+        }
+    } else {
+        // New CrispASR release without a pinned digest: fail closed rather than
+        // silently executing unverified binaries. Bump the table when upgrading.
+        let _ = tokio::fs::remove_file(&archive).await;
+        return Err(anyhow!(
+            "CrispASR {CRISPASR_VERSION} 的安装包 {asset} 没有内置 SHA-256 校验值，\
+             已拒绝安装。请更新 PodDesk 或到 GitHub Releases 核对该文件。"
+        ));
+    }
     let dest = variant_dir(data, variant);
     let (a, d) = (archive.clone(), dest.clone());
     let extract_res = tokio::task::spawn_blocking(move || -> Result<()> {
