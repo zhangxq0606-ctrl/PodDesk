@@ -304,33 +304,52 @@ async fn fetch_via_api(current: &str, os: &str, arch: &str, now_ms: i64) -> Resu
     Ok(pick_latest_release(releases, current, os, arch, now_ms))
 }
 
-async fn fetch_via_atom(current: &str, os: &str, arch: &str, now_ms: i64) -> Result<UpdateInfo> {
-    let mut last_err = anyhow!("无法访问发布订阅");
-    let mut urls = net::github_release_urls(RELEASES_ATOM);
-    if net::effective_proxy().is_empty() && net::github_mirror().is_empty() {
-        urls.sort_by_key(|u| u.starts_with("https://github.com/"));
+async fn fetch_atom_url(url: &str, current: &str, os: &str, arch: &str, now_ms: i64) -> Result<UpdateInfo> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(5),
+        net::client()
+            .get(url)
+            .header("User-Agent", "podcast-desk")
+            .header("Accept", "application/atom+xml,application/xml,text/xml")
+            .send(),
+    )
+    .await
+    .map_err(|_| anyhow!("请求更新订阅超时"))?
+    .map_err(net::describe)?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("GitHub 更新页返回 HTTP {}", resp.status().as_u16()));
     }
-    for url in urls {
-        let resp = tokio::time::timeout(
-            Duration::from_secs(8),
-            net::client()
-                .get(&url)
-                .header("User-Agent", "podcast-desk")
-                .header("Accept", "application/atom+xml,application/xml,text/xml")
-                .send(),
+    let xml = resp.text().await.map_err(|e| anyhow!("读取更新订阅失败：{e}"))?;
+    parse_atom_releases(&xml, current, os, arch, now_ms)
+}
+
+async fn fetch_via_atom(current: &str, os: &str, arch: &str, now_ms: i64) -> Result<UpdateInfo> {
+    let urls = net::github_release_urls(RELEASES_ATOM);
+    let (mirrors, direct): (Vec<String>, Vec<String>) =
+        if net::effective_proxy().is_empty() && net::github_mirror().is_empty() {
+            urls.into_iter().partition(|u| !u.starts_with("https://github.com/"))
+        } else {
+            (Vec::new(), urls)
+        };
+    let mut last_err = anyhow!("无法访问发布订阅");
+    if !mirrors.is_empty() {
+        // Domestic no-proxy users: probe public mirrors concurrently first so a
+        // blocked github.com never adds an extra timeout.
+        let results = futures_util::future::join_all(
+            mirrors.iter().map(|u| fetch_atom_url(u, current, os, arch, now_ms)),
         )
         .await;
-        match resp {
-            Ok(Ok(r)) if r.status().is_success() => match r.text().await {
-                Ok(xml) => match parse_atom_releases(&xml, current, os, arch, now_ms) {
-                    Ok(info) => return Ok(info),
-                    Err(e) => last_err = e,
-                },
-                Err(e) => last_err = anyhow!("读取更新订阅失败：{e}"),
-            },
-            Ok(Ok(r)) => last_err = anyhow!("GitHub 更新页返回 HTTP {}", r.status().as_u16()),
-            Ok(Err(e)) => last_err = net::describe(e),
-            Err(_) => last_err = anyhow!("请求更新订阅超时"),
+        for r in results {
+            match r {
+                Ok(info) => return Ok(info),
+                Err(e) => last_err = e,
+            }
+        }
+    }
+    for url in direct {
+        match fetch_atom_url(&url, current, os, arch, now_ms).await {
+            Ok(info) => return Ok(info),
+            Err(e) => last_err = e,
         }
     }
     Err(last_err)
@@ -350,12 +369,23 @@ pub async fn check(force: bool) -> Result<UpdateInfo> {
     let current = env!("CARGO_PKG_VERSION");
     let now_ms = crate::model::now_ms();
 
-    let info = match fetch_via_api(current, os, arch, now_ms).await {
-        Ok(info) => info,
-        Err(api_err) => match fetch_via_atom(current, os, arch, now_ms).await {
+    let domestic_no_proxy = net::effective_proxy().is_empty() && net::github_mirror().is_empty();
+    let info = if domestic_no_proxy {
+        match fetch_via_atom(current, os, arch, now_ms).await {
             Ok(info) => info,
-            Err(atom_err) => return Err(anyhow!("检查更新失败：{api_err}；备用通道也失败：{atom_err}")),
-        },
+            Err(atom_err) => match fetch_via_api(current, os, arch, now_ms).await {
+                Ok(info) => info,
+                Err(api_err) => return Err(anyhow!("检查更新失败：{atom_err}；备用通道也失败：{api_err}")),
+            },
+        }
+    } else {
+        match fetch_via_api(current, os, arch, now_ms).await {
+            Ok(info) => info,
+            Err(api_err) => match fetch_via_atom(current, os, arch, now_ms).await {
+                Ok(info) => info,
+                Err(atom_err) => return Err(anyhow!("检查更新失败：{api_err}；备用通道也失败：{atom_err}")),
+            },
+        }
     };
 
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), info.clone()));
@@ -372,7 +402,6 @@ pub struct DownloadedUpdate {
 pub fn update_asset_urls(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Vec<String> {
     let github_url = format!("{DOWNLOAD_BASE}/{tag}/{file_name}");
     let website_url = format!("{WEBSITE_DL_BASE}/{tag}/{file_name}");
-    const PUBLIC_MIRRORS: &[&str] = &["https://ghfast.top", "https://gh-proxy.com"];
     let mut urls = Vec::new();
     let mut push_unique = |u: String| {
         if !urls.contains(&u) {
@@ -386,12 +415,12 @@ pub fn update_asset_urls(tag: &str, file_name: &str, has_proxy: bool, custom_mir
     if has_proxy {
         push_unique(github_url.clone());
         push_unique(website_url);
-        for m in PUBLIC_MIRRORS {
+        for m in net::PUBLIC_GITHUB_MIRRORS {
             push_unique(format!("{m}/{github_url}"));
         }
     } else {
         push_unique(website_url);
-        for m in PUBLIC_MIRRORS {
+        for m in net::PUBLIC_GITHUB_MIRRORS {
             push_unique(format!("{m}/{github_url}"));
         }
         push_unique(github_url);
@@ -429,54 +458,54 @@ fn sha256_file_blocking(path: &Path) -> Result<(String, u64)> {
     Ok((hex::encode(hasher.finalize()), size))
 }
 
-async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Result<String> {
-    let urls = update_asset_urls(tag, "SHA256SUMS.txt", has_proxy, custom_mirror);
-    let mut last_err = anyhow!("无法获取安装包校验清单");
-    let mut first_hash: Option<String> = None;
-    for url in &urls {
-        let resp = tokio::time::timeout(
-            Duration::from_secs(10),
-            net::client().get(url).header("User-Agent", "podcast-desk").send(),
-        )
-        .await;
-        match resp {
-            Ok(Ok(r)) if r.status().is_success() => match r.text().await {
-                Ok(text) => {
-                    if let Some(hash) = parse_sha256_entry(&text, file_name) {
-                        // Cross-check: every channel we can reach must agree on the
-                        // digest. A mirror serving different bytes than another
-                        // channel for the same release is either stale or poisoned;
-                        // both warrant refusal. Remaining risk: a single-channel
-                        // compromise where the other channels are unreachable
-                        // (documented residual risk, see AGENTS privacy notes).
-                        match &first_hash {
-                            None => {
-                                first_hash = Some(hash);
-                            }
-                            Some(agreed) if hash.eq_ignore_ascii_case(agreed) => {}
-                            Some(agreed) => {
-                                return Err(anyhow!(
-                                    "更新包校验清单不一致：{url} 给出 {hash}，\
-                                     而先前校验通道给出 {agreed}。安装已中止，\
-                                     请稍后重试或到 GitHub Releases 页面手动核对 SHA256SUMS.txt。"
-                                ));
-                            }
-                        }
-                    } else {
-                        last_err = anyhow!("校验清单中未找到 {file_name}");
-                    }
+pub(crate) fn reconcile_sha256_observations(observations: &[(&str, std::result::Result<String, String>)]) -> Result<String> {
+    let mut first: Option<(&str, String)> = None;
+    let mut last_err: Option<String> = None;
+    for (url, res) in observations {
+        match res {
+            Ok(hash) => match &first {
+                None => first = Some((*url, hash.clone())),
+                Some((_, agreed)) if hash.eq_ignore_ascii_case(agreed) => {}
+                Some((first_url, agreed)) => {
+                    return Err(anyhow!(
+                        "校验清单不一致：{url} 给出 {hash}，而 {first_url} 给出 {agreed}。\
+                         下载已中止，请稍后重试或到 GitHub Releases 页面手动核对。"
+                    ));
                 }
-                Err(e) => last_err = anyhow!("读取校验清单失败：{e}"),
             },
-            Ok(Ok(r)) => last_err = anyhow!("校验清单返回 HTTP {}", r.status().as_u16()),
-            Ok(Err(e)) => last_err = net::describe(e),
-            Err(_) => last_err = anyhow!("请求校验清单超时"),
+            Err(e) => last_err = Some(e.clone()),
         }
     }
-    match first_hash {
-        Some(h) => Ok(h),
-        None => Err(last_err),
+    match first {
+        Some((_, h)) => Ok(h),
+        None => Err(anyhow!("{}", last_err.unwrap_or_else(|| "无法获取校验清单".into()))),
     }
+}
+
+async fn fetch_sha256_one(url: &str, file_name: &str) -> std::result::Result<String, String> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(5),
+        net::client().get(url).header("User-Agent", "podcast-desk").send(),
+    )
+    .await;
+    match resp {
+        Ok(Ok(r)) if r.status().is_success() => match r.text().await {
+            Ok(text) => parse_sha256_entry(&text, file_name)
+                .ok_or_else(|| format!("校验清单中未找到 {file_name}")),
+            Err(e) => Err(format!("读取校验清单失败：{e}")),
+        },
+        Ok(Ok(r)) => Err(format!("校验清单返回 HTTP {}", r.status().as_u16())),
+        Ok(Err(e)) => Err(net::describe(e).to_string()),
+        Err(_) => Err("请求校验清单超时".into()),
+    }
+}
+
+async fn fetch_sha256_for_asset(tag: &str, file_name: &str, has_proxy: bool, custom_mirror: &str) -> Result<String> {
+    let urls = update_asset_urls(tag, "SHA256SUMS.txt", has_proxy, custom_mirror);
+    let results = futures_util::future::join_all(urls.iter().map(|u| fetch_sha256_one(u, file_name))).await;
+    let obs: Vec<(&str, std::result::Result<String, String>)> =
+        urls.iter().map(String::as_str).zip(results).collect();
+    reconcile_sha256_observations(&obs)
 }
 
 async fn cleanup_stale_updates(dir: &Path, keep_file: &str) {
@@ -485,7 +514,7 @@ async fn cleanup_stale_updates(dir: &Path, keep_file: &str) {
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name != keep_file {
+        if name != keep_file && !name.ends_with(".staging") {
             let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
@@ -536,14 +565,17 @@ pub async fn download_verified_update(
         let _ = tokio::fs::remove_file(&dest).await;
     }
 
-    let staging = updates_dir.join(format!("{file_name}.staging"));
-    let _ = tokio::fs::remove_file(&staging).await;
+    let staging = updates_dir.join(format!("{file_name}.{}.staging", uuid::Uuid::new_v4()));
     let urls = update_asset_urls(&tag, &file_name, has_proxy, &custom_mirror);
     on_progress("正在连接下载通道...", 0, None);
-    crate::asr::download_from_candidates(&urls, &staging, cancel, |rec, tot| {
+    if let Err(e) = crate::asr::download_from_candidates(&urls, &staging, cancel, |rec, tot| {
         on_progress("正在下载安装包...", rec, tot);
     })
-    .await?;
+    .await
+    {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(e);
+    }
 
     on_progress("正在校验安装包完整性...", 0, None);
     let staging_check = staging.clone();
@@ -766,5 +798,28 @@ mod tests {
             file
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconciles_concurrent_checksum_observations_and_rejects_conflicts() {
+        let h1 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string();
+        let h2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
+        // Tolerates unreachable channels as long as reachable channels agree.
+        let ok = reconcile_sha256_observations(&[
+            ("https://poddesk.captainxq.me/sums", Ok(h1.clone())),
+            ("https://ghfast.top/sums", Ok(h1.to_ascii_uppercase())),
+            ("https://github.com/sums", Err("请求校验清单超时".into())),
+        ])
+        .unwrap();
+        assert_eq!(ok, h1);
+
+        // Any mismatch across reachable channels fails closed immediately.
+        let conflict = reconcile_sha256_observations(&[
+            ("https://poddesk.captainxq.me/sums", Ok(h1)),
+            ("https://ghfast.top/sums", Ok(h2)),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(conflict.contains("校验清单不一致"));
     }
 }

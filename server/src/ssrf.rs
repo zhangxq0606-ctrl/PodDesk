@@ -67,7 +67,7 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
             if (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 {
                 return true; // unique-local fc00::/7, link-local fe80::/10
             }
-            if s[0] == 0x100 && s[1] == 0x2 {
+            if s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0 {
                 return true; // discard-only 100::/64
             }
             if s[5] == 0xffff && s[..5] == [0, 0, 0, 0, 0] {
@@ -83,13 +83,42 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// True when `raw_url` is an http/https URL whose parsed host matches `root_domain`
+/// (exact or subdomain). Prevents substring spoofing like `https://evil.com/?youtube.com`.
+pub fn url_has_host(raw_url: &str, root_domain: &str) -> bool {
+    let Ok((scheme, host)) = split_url(raw_url) else {
+        return false;
+    };
+    if scheme != "http" && scheme != "https" {
+        return false;
+    }
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let target = root_domain.trim_start_matches('.').to_ascii_lowercase();
+    h == target || h.ends_with(&format!(".{target}"))
+}
+
+#[derive(Debug)]
+pub struct SsrfBlocked(pub String);
+
+impl std::fmt::Display for SsrfBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SsrfBlocked {}
+
+pub fn is_blocked_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<SsrfBlocked>())
+}
+
 /// Checks that the URL points at a public host. Hostnames are resolved and
 /// every resolved address must pass (no "one public + one private" mixed-answer
-/// bypass). Callers that follow redirects must re-check the final URL.
+/// bypass). Callers that follow redirects must re-check every hop before sending.
 pub async fn ensure_public_http_url(raw_url: &str) -> Result<()> {
-    let (scheme, host) = split_url(raw_url)?;
+    let (scheme, host) = split_url(raw_url).map_err(|e| anyhow::Error::new(SsrfBlocked(e.to_string())))?;
     if scheme != "http" && scheme != "https" {
-        return Err(anyhow!("仅支持 http/https 地址：{raw_url}"));
+        return Err(anyhow::Error::new(SsrfBlocked(format!("仅支持 http/https 地址：{raw_url}"))));
     }
     let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![ip],
@@ -104,10 +133,10 @@ pub async fn ensure_public_http_url(raw_url: &str) -> Result<()> {
     }
     for ip in &addrs {
         if is_forbidden_ip(*ip) {
-            return Err(anyhow!(
+            return Err(anyhow::Error::new(SsrfBlocked(format!(
                 "出于安全考虑，PodDesk 不会代理访问内网或本机地址（{host} → {ip}）。\
                  请确认输入的是公开互联网上的音视频或 RSS 地址。"
-            ));
+            ))));
         }
     }
     Ok(())
@@ -115,9 +144,50 @@ pub async fn ensure_public_http_url(raw_url: &str) -> Result<()> {
 
 /// Guard for a `reqwest::Response` whose redirects have already been followed:
 /// validates the *final* URL, so a public host 302-ing into an internal
-/// address is still caught.
+/// address is still caught. Prefer [`safe_send_no_redirect`] for new callers
+/// so internal hops are never contacted at all.
+#[allow(dead_code)]
 pub async fn ensure_public_response_url(res: &reqwest::Response) -> Result<()> {
     ensure_public_http_url(res.url().as_str()).await
+}
+
+/// Sends a GET request using a `Policy::none()` client, validating the initial
+/// URL and every `3xx` `Location` target via [`ensure_public_http_url`] *before*
+/// contacting the next hop.
+pub async fn safe_get_with_headers(
+    no_redirect_client: &reqwest::Client,
+    url: &str,
+    extra_headers: Option<&reqwest::header::HeaderMap>,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Response> {
+    const MAX_REDIRECTS: usize = 6;
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        ensure_public_http_url(&current).await?;
+        let mut req = no_redirect_client.get(&current);
+        if let Some(h) = extra_headers {
+            req = req.headers(h.clone());
+        }
+        let res = tokio::time::timeout(timeout, req.send())
+            .await
+            .map_err(|_| anyhow!("请求超时：{current}"))?
+            .map_err(crate::net::describe)?;
+        if res.status().is_redirection() {
+            if hop == MAX_REDIRECTS {
+                return Err(anyhow!("重定向次数过多：{url}"));
+            }
+            let loc = res
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| anyhow!("重定向缺少 Location 头：{current}"))?;
+            let next = res.url().join(loc).map_err(|e| anyhow!("无效的重定向地址：{e}"))?;
+            current = next.to_string();
+            continue;
+        }
+        return Ok(res);
+    }
+    Err(anyhow!("重定向次数过多：{url}"))
 }
 
 #[cfg(test)]
@@ -162,6 +232,7 @@ mod tests {
         assert!(forbid("fe80::1"));
         assert!(forbid("fc00::1"));
         assert!(forbid("fd12:3456::1"));
+        assert!(forbid("100::1")); // RFC 6666 discard-only 100::/64
         assert!(forbid("::ffff:127.0.0.1")); // v4-mapped loopback
         assert!(forbid("::ffff:169.254.169.254")); // v4-mapped metadata
         // Public addresses must pass
@@ -197,5 +268,14 @@ mod tests {
         assert!(is_forbidden_ip(v(127, 0, 0, 2)));
         assert!(is_forbidden_ip(v(10, 0, 0, 255)));
         assert!(!is_forbidden_ip(v(11, 0, 0, 1)));
+    }
+
+    #[test]
+    fn matches_parsed_hosts_without_substring_spoofing() {
+        assert!(url_has_host("https://www.youtube.com/watch?v=abc", "youtube.com"));
+        assert!(url_has_host("https://b23.tv/xyz", "b23.tv"));
+        assert!(!url_has_host("https://evil.com/?next=youtube.com", "youtube.com"));
+        assert!(!url_has_host("https://evil.com/b23.tv/xyz", "b23.tv"));
+        assert!(!url_has_host("https://notyoutube.com/watch", "youtube.com"));
     }
 }

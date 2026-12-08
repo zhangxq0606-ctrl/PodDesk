@@ -82,7 +82,11 @@ pub struct CookiesBody {
 
 pub async fn set_cookies(State(state): State<Arc<AppState>>, Json(body): Json<CookiesBody>) -> Response {
     match asr::save_cookies(&state.data_dir, &body.text) {
-        Ok(has) => Json(json!({ "ok": true, "hasCookies": has })).into_response(),
+        Ok(has) => {
+            crate::bilibili::clear_play_cache();
+            asr::streams::clear();
+            Json(json!({ "ok": true, "hasCookies": has })).into_response()
+        }
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("保存 Cookie 失败：{e}")),
     }
 }
@@ -116,7 +120,10 @@ pub async fn logout_youtube(State(state): State<Arc<AppState>>) -> Response {
         return Json(json!({ "ok": true, "signedIn": false })).into_response();
     };
     match tokio::task::spawn_blocking(move || bridge.sign_out()).await {
-        Ok(Ok(())) => Json(json!({ "ok": true, "signedIn": false })).into_response(),
+        Ok(Ok(())) => {
+            asr::streams::clear();
+            Json(json!({ "ok": true, "signedIn": false })).into_response()
+        }
         Ok(Err(e)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -151,7 +158,10 @@ pub async fn logout_bilibili(State(state): State<Arc<AppState>>) -> Response {
         return Json(json!({ "ok": true, "signedIn": false })).into_response();
     };
     match tokio::task::spawn_blocking(move || bridge.sign_out_bilibili()).await {
-        Ok(Ok(())) => Json(json!({ "ok": true, "signedIn": false })).into_response(),
+        Ok(Ok(())) => {
+            crate::bilibili::clear_play_cache();
+            Json(json!({ "ok": true, "signedIn": false })).into_response()
+        }
         Ok(Err(e)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

@@ -452,8 +452,11 @@ pub async fn fetch_official_transcript(State(state): State<Arc<AppState>>, AxumP
     }
 
     if let Some(url) = ep.transcript_url.as_deref() {
-        let body = match net::get_text(url).await {
+        let body = match net::safe_get_text(url).await {
             Ok(b) => b,
+            Err(e) if crate::ssrf::is_blocked_error(&e) => {
+                return api_error(StatusCode::FORBIDDEN, e.to_string());
+            }
             Err(e) => return api_error(StatusCode::BAD_GATEWAY, e.to_string()),
         };
         let parsed = if ep.transcript_type.as_deref().is_some_and(|t| t.contains("json")) || body.trim_start().starts_with('{') {
@@ -737,6 +740,9 @@ pub async fn import_media(State(state): State<Arc<AppState>>, mut multipart: Mul
                 .and_then(|s| s.to_str())
                 .unwrap_or("本地音视频")
                 .to_string();
+            if let Some((_, _, _, prev_path, _)) = saved_file.take() {
+                let _ = tokio::fs::remove_file(prev_path).await;
+            }
             saved_file = Some((ep_id, ext, stem, dest, size));
         }
     }
@@ -917,34 +923,38 @@ pub async fn episode_audio_proxy(
         return api_error(StatusCode::BAD_REQUEST, "该单集不是远程音频地址");
     }
     // SSRF guard: audio_url comes from feed data, which a malicious feed could
-    // point at loopback/private/metadata addresses. Resolve and refuse before
-    // we ever fetch, then re-check after redirects.
+    // point at loopback/private/metadata addresses. Validate the initial URL and
+    // every redirect hop *before* sending any request.
     if let Err(e) = crate::ssrf::ensure_public_http_url(trimmed).await {
         return api_error(StatusCode::FORBIDDEN, e.to_string());
     }
-    let range_header = req_headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let mut extra_headers = HeaderMap::new();
+    if let Some(r) = req_headers.get(header::RANGE) {
+        extra_headers.insert(header::RANGE, r.clone());
+    }
     let fallback_ct = infer_audio_content_type(trimmed);
     let clients = if net::effective_proxy().is_empty() {
-        vec![net::direct_client()]
+        vec![net::direct_no_redirect_client()]
     } else {
-        vec![net::client(), net::direct_client()]
+        vec![net::no_redirect_client(), net::direct_no_redirect_client()]
     };
     for client in clients {
-        let mut req = client.get(trimmed);
-        if let Some(r) = &range_header {
-            req = req.header(header::RANGE, r);
-        }
-        let Ok(Ok(res)) = tokio::time::timeout(std::time::Duration::from_secs(12), req.send()).await else {
-            continue;
+        let res = match crate::ssrf::safe_get_with_headers(
+            &client,
+            trimmed,
+            (!extra_headers.is_empty()).then_some(&extra_headers),
+            std::time::Duration::from_secs(12),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) if crate::ssrf::is_blocked_error(&e) => {
+                return api_error(StatusCode::FORBIDDEN, e.to_string());
+            }
+            Err(_) => continue,
         };
         let status = res.status();
         if status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
-            if let Err(e) = crate::ssrf::ensure_public_response_url(&res).await {
-                return api_error(StatusCode::FORBIDDEN, e.to_string());
-            }
             return build_stream_proxy_response(res, fallback_ct);
         }
     }

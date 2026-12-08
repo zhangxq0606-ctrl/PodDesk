@@ -87,13 +87,31 @@ pub(crate) fn api_error(status: StatusCode, msg: impl Into<String>) -> Response 
     (status, Json(json!({ "error": msg.into() }))).into_response()
 }
 
+const HTML_CSP: &str = "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https: http:; media-src 'self' blob: https: http:; connect-src 'self' http://127.0.0.1:* http://localhost:* https: wss:; script-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.bilibili.com; style-src 'self' 'unsafe-inline'";
+
 pub(crate) fn is_local_origin(origin: &HeaderValue) -> bool {
     let Ok(s) = origin.to_str() else { return false };
-    s.starts_with("http://127.0.0.1:")
-        || s.starts_with("http://localhost:")
-        || s == "http://127.0.0.1"
-        || s == "http://localhost"
-        || s == "tauri://localhost"
+    let s = s.trim();
+    if s == "tauri://localhost" || s == "http://tauri.localhost" {
+        return true;
+    }
+    let Some(rest) = s.strip_prefix("http://") else {
+        return false;
+    };
+    let (host, port_ok) = if let Some(after_bracket) = rest.strip_prefix("[::1]") {
+        (
+            "::1",
+            after_bracket.is_empty()
+                || (after_bracket.starts_with(':')
+                    && after_bracket.len() > 1
+                    && after_bracket[1..].chars().all(|c| c.is_ascii_digit())),
+        )
+    } else if let Some((h, p)) = rest.split_once(':') {
+        (h, !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    } else {
+        (rest, true)
+    };
+    port_ok && (host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost") || host == "::1")
 }
 
 /// True when the `Host` header points at this machine's loopback interface.
@@ -102,48 +120,37 @@ pub(crate) fn is_local_origin(origin: &HeaderValue) -> bool {
 pub(crate) fn is_local_host(host: &HeaderValue) -> bool {
     let Ok(h) = host.to_str() else { return false };
     let h = h.trim();
-    // Bare IPv6 loopback has no port; short-circuit before the `name:port` split,
-    // whose "digits after the last colon" rule would otherwise misread `::1`.
     if h == "::1" {
         return true;
     }
-    // Split off the port only for bracketed IPv6 (`[::1]:14327`) or plain
-    // `name:port` shapes; a bare `::1` must survive intact.
     let name = if let Some(rest) = h.strip_prefix('[') {
         match rest.split_once(']') {
             Some((literal, after)) => {
-                // `[::1]` or `[::1]:port` — the literal alone decides.
-                return {
-                    let _ = after;
-                    literal == "::1"
-                };
+                let port_ok = after.is_empty()
+                    || (after.starts_with(':')
+                        && after.len() > 1
+                        && after[1..].chars().all(|c| c.is_ascii_digit()));
+                return port_ok && literal == "::1";
             }
-            None => h,
+            None => return false,
         }
     } else {
         match h.rsplit_once(':') {
-            // `name:port` — strip the port when what follows the last colon is digits.
             Some((n, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => n,
-            // Bare IPv6 (`::1`) or bare name (`localhost`) — no port to strip.
             _ => h,
         }
     };
-    let name = name.trim_start_matches('[').trim_end_matches(']');
-    name.eq_ignore_ascii_case("127.0.0.1")
-        || name.eq_ignore_ascii_case("localhost")
-        || name == "::1"
+    name.eq_ignore_ascii_case("127.0.0.1") || name.eq_ignore_ascii_case("localhost") || name == "::1"
 }
 
-/// Rejects requests whose `Host` header does not name the local loopback.
-/// Tauri's WebView may talk to the local server with either an HTTP origin on
-/// loopback or `tauri://localhost`; both are allowed via [`is_local_origin`],
-/// and browsers omit `Origin` for plain top-level navigations, which CORS
-/// ignores anyway. Requests with no `Host` header at all are rejected.
+/// Rejects requests whose `Host` header is not local loopback, or whose browser
+/// `Origin` / `Sec-Fetch-Site` headers indicate a cross-site drive-by request
+/// (closing CSRF on simple POST / form / multipart endpoints that bypass CORS preflight).
 pub(crate) async fn enforce_local_host(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if let Some(reason) = host_violation(&req) {
+    if let Some(reason) = request_security_violation(&req) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": reason })),
@@ -153,21 +160,60 @@ pub(crate) async fn enforce_local_host(
     next.run(req).await
 }
 
-/// The human-readable rejection reason when the Host header is not loopback,
-/// or `None` when the request may proceed. Split from the middleware so tests
-/// can exercise it without a full router stack.
-pub(crate) fn host_violation(req: &axum::extract::Request) -> Option<String> {
-    let ok = req
+/// Returns a human-readable rejection reason when `Host`, `Origin`, or
+/// `Sec-Fetch-Site` fails local-only checks, or `None` when allowed.
+pub(crate) fn request_security_violation(req: &axum::extract::Request) -> Option<String> {
+    let host_ok = req
         .headers()
         .get(axum::http::header::HOST)
         .map(is_local_host)
         .unwrap_or(false);
-    if ok {
-        return None;
+    if !host_ok {
+        return Some(
+            "请求被拒绝：Host 头不是本机回环地址（127.0.0.1 / localhost）。\
+             这是 PodDesk 防止 DNS rebinding 攻击的保护；若你是本机用户，\
+             请用 http://127.0.0.1:<端口> 打开工作台。"
+                .to_string(),
+        );
     }
-    Some("请求被拒绝：Host 头不是本机回环地址（127.0.0.1 / localhost）。\
-          这是 PodDesk 防止 DNS rebinding 攻击的保护；若你是本机用户，\
-          请用 http://127.0.0.1:<端口> 打开工作台。".to_string())
+    if let Some(origin) = req.headers().get(axum::http::header::ORIGIN) {
+        if !is_local_origin(origin) {
+            return Some("请求被拒绝：禁止来自外部网页的跨站请求（Origin 非本机来源）。".to_string());
+        }
+    }
+    if let Some(sfs) = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+    {
+        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+            return Some("请求被拒绝：禁止跨站驱动请求（Sec-Fetch-Site: cross-site）。".to_string());
+        }
+    }
+    None
+}
+
+async fn attach_html_csp(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut res = next.run(req).await;
+    let is_html = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+    if is_html {
+        res.headers_mut().insert(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(HTML_CSP),
+        );
+        res.headers_mut().insert(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    res
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -251,13 +297,17 @@ pub fn router(state: Arc<AppState>, dist_dir: Option<PathBuf>) -> Router {
         let index = dir.join("index.html");
         if index.is_file() {
             let spa = ServeDir::new(&dir).not_found_service(ServeFile::new(index));
-            return api.fallback_service(spa);
+            return api
+                .fallback_service(spa)
+                .layer(axum::middleware::from_fn(attach_html_csp));
         }
     }
     if EmbeddedDist::get("index.html").is_some() {
         api.fallback(get(serve_embedded))
+            .layer(axum::middleware::from_fn(attach_html_csp))
     } else {
         api.fallback(get(missing_frontend))
+            .layer(axum::middleware::from_fn(attach_html_csp))
     }
 }
 
@@ -306,8 +356,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
         // page has no business learning where the user's data directory lives.
         "dataDir": state.data_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "podcast-desk".into()),
         "shows": shows_count,
-        "configuredProxy": net::proxy(),
-        "effectiveProxy": net::effective_proxy(),
+        "configuredProxy": net::redact_proxy(&net::proxy()),
+        "effectiveProxy": net::redact_proxy(&net::effective_proxy()),
         "githubMirror": net::github_mirror(),
         "activeJobs": state.active_job_count(),
         "ytLoginSupported": state.yt_login.is_some(),
@@ -477,15 +527,14 @@ async fn ping_sse() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
 mod tests {
     use super::*;
 
-    async fn health_probe() -> &'static str {
-        "ok"
-    }
-
     #[test]
     fn allows_only_localhost_origins() {
         assert!(is_local_origin(&HeaderValue::from_static("http://127.0.0.1:1420")));
         assert!(is_local_origin(&HeaderValue::from_static("http://localhost:14327")));
+        assert!(is_local_origin(&HeaderValue::from_static("http://[::1]:14327")));
         assert!(is_local_origin(&HeaderValue::from_static("tauri://localhost")));
+        assert!(is_local_origin(&HeaderValue::from_static("http://tauri.localhost")));
+        assert!(!is_local_origin(&HeaderValue::from_static("http://localhost:evil")));
         assert!(!is_local_origin(&HeaderValue::from_static("https://evil.example.com")));
     }
 
@@ -498,7 +547,10 @@ mod tests {
         assert!(ok("LOCALHOST"));
         assert!(ok("127.0.0.1:14328")); // port drift while probing free ports
         assert!(ok("[::1]:14327"));
+        assert!(ok("[::1]"));
         assert!(ok("::1"));
+        assert!(!ok("[::1]evil.com"));
+        assert!(!ok("[::1]:notaport"));
         assert!(!ok("evil.example.com"));
         assert!(!ok("127.0.0.1.evil.example.com"));
         assert!(!ok("localhost.evil.example.com:14327"));
@@ -510,34 +562,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn middleware_rejects_rebound_host_and_missing_host() {
+    async fn middleware_rejects_rebound_host_missing_host_and_cross_site_origins() {
         use axum::body::Body;
         use axum::http::Request;
 
-        async fn drive(host: Option<&str>) -> Response {
-            let mut req = Request::builder().uri("/api/health").body(Body::empty()).unwrap();
+        async fn drive(host: Option<&str>, origin: Option<&str>, sec_fetch_site: Option<&str>) -> Response {
+            let mut req = Request::builder().uri("/api/app/quit").body(Body::empty()).unwrap();
             if let Some(h) = host {
                 req.headers_mut().insert(axum::http::header::HOST, HeaderValue::from_str(h).unwrap());
             }
-            host_violation(&req).map(|reason| {
-                (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response()
-            }).unwrap_or_else(|| StatusCode::OK.into_response())
+            if let Some(o) = origin {
+                req.headers_mut().insert(axum::http::header::ORIGIN, HeaderValue::from_str(o).unwrap());
+            }
+            if let Some(s) = sec_fetch_site {
+                req.headers_mut().insert("sec-fetch-site", HeaderValue::from_str(s).unwrap());
+            }
+            request_security_violation(&req)
+                .map(|reason| (StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response())
+                .unwrap_or_else(|| StatusCode::OK.into_response())
         }
 
-        // Normal loopback request passes through.
-        let res = drive(Some("127.0.0.1:14327")).await;
-        assert_eq!(res.status(), StatusCode::OK);
+        // Normal loopback request (with or without local Origin / CLI without Origin) passes.
+        assert_eq!(drive(Some("127.0.0.1:14327"), None, None).await.status(), StatusCode::OK);
+        assert_eq!(
+            drive(Some("127.0.0.1:14327"), Some("http://127.0.0.1:14327"), Some("same-origin")).await.status(),
+            StatusCode::OK
+        );
 
         // DNS-rebound attacker domain is blocked with a human-readable reason.
-        let res = drive(Some("attacker.rebind.example")).await;
+        let res = drive(Some("attacker.rebind.example"), None, None).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
         let text = String::from_utf8_lossy(&body).into_owned();
         assert!(text.contains("DNS rebinding"), "body was: {text}");
 
+        // Cross-site form/no-cors POST with loopback Host is blocked by Origin / Sec-Fetch-Site.
+        assert_eq!(
+            drive(Some("127.0.0.1:14327"), Some("https://evil.example.com"), None).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            drive(Some("127.0.0.1:14327"), None, Some("cross-site")).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
         // A request without any Host header is rejected too (HTTP/1.0 edge case).
-        let res = drive(None).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(drive(None, None, None).await.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
@@ -562,6 +632,65 @@ mod tests {
         assert!(f2.load(Ordering::Relaxed));
         state.finish_job("j1", &f1);
         assert_eq!(state.active_job_count(), 1);
+        drop(state);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    #[tokio::test]
+    async fn router_enforces_csp_and_blocks_cross_site_posts_while_redacting_health() {
+        let path = std::env::temp_dir().join(format!("pdesk-sec-test-{}.sqlite", uuid::Uuid::new_v4()));
+        let conn = db::open(&path).unwrap();
+        let state = Arc::new(AppState {
+            db: Mutex::new(conn),
+            data_dir: std::env::temp_dir(),
+            port: 14327,
+            jobs: Mutex::new(HashMap::new()),
+            pub_backfills: Mutex::new(HashSet::new()),
+            quit_tx: Mutex::new(None),
+            yt_login: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(state.clone(), None);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = net::direct_client();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+
+        // Cross-site POST with loopback Host (simple-request CSRF) must be rejected 403.
+        let csrf = client
+            .post(format!("{base}/api/jobs/nonexistent/cancel"))
+            .header("Origin", "https://evil.example.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+
+        // Local Origin passes.
+        let ok_post = client
+            .post(format!("{base}/api/jobs/nonexistent/cancel"))
+            .header("Origin", &base)
+            .header("Sec-Fetch-Site", "same-origin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_post.status(), StatusCode::OK);
+
+        // HTML responses carry a real Content-Security-Policy header.
+        let html_res = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(html_res.status(), StatusCode::OK);
+        let csp = html_res
+            .headers()
+            .get(axum::http::header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(csp.contains("default-src 'self'"));
+
+        srv.abort();
         drop(state);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));

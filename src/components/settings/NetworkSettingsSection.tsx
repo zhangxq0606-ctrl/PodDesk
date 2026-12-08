@@ -43,7 +43,8 @@ export function NetworkSettingsSection() {
     })),
   );
 
-  const [proxyInput, setProxyInput] = useState(health?.configuredProxy ?? "");
+  const hasRedactedProxyAuth = (health?.configuredProxy ?? "").includes("***@");
+  const [proxyInput, setProxyInput] = useState(hasRedactedProxyAuth ? "" : (health?.configuredProxy ?? ""));
   const [proxyMsg, setProxyMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [mirrorInput, setMirrorInput] = useState(health?.githubMirror ?? "");
   const [mirrorMsg, setMirrorMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -87,7 +88,8 @@ export function NetworkSettingsSection() {
   }, [biliSupported]);
 
   useEffect(() => {
-    setProxyInput(health?.configuredProxy ?? "");
+    const cfg = health?.configuredProxy ?? "";
+    setProxyInput(cfg.includes("***@") ? "" : cfg);
     setMirrorInput(health?.githubMirror ?? "");
   }, [health?.configuredProxy, health?.githubMirror]);
 
@@ -330,9 +332,24 @@ export function NetworkSettingsSection() {
                 <input
                   value={proxyInput}
                   onChange={(e) => setProxyInput(e.target.value)}
-                  placeholder="留空即用系统代理"
+                  placeholder={hasRedactedProxyAuth ? "已保存带鉴权代理（重填以覆盖）" : "留空即用系统代理"}
                   spellCheck={false}
                 />
+                {hasRedactedProxyAuth && (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => {
+                      void api.saveSettings({ proxy: "" }).then(async () => {
+                        setProxyInput("");
+                        setProxyMsg({ ok: true, text: "已清除已保存代理，改为跟随系统 / 直连" });
+                        await bootstrap();
+                      });
+                    }}
+                  >
+                    清除
+                  </button>
+                )}
                 <button type="submit" className="btn sm">
                   保存
                 </button>

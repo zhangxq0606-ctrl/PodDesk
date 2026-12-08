@@ -7,10 +7,13 @@ use std::time::Duration;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) PodcastDesk/0.1";
 
+pub const PUBLIC_GITHUB_MIRRORS: &[&str] = &["https://ghfast.top", "https://gh-proxy.com"];
+
 struct ClientState {
     configured: String,
     applied_effective: Option<String>,
     client: reqwest::Client,
+    no_redirect: reqwest::Client,
 }
 
 static CLIENT: Lazy<RwLock<ClientState>> = Lazy::new(|| {
@@ -18,27 +21,37 @@ static CLIENT: Lazy<RwLock<ClientState>> = Lazy::new(|| {
         configured: String::new(),
         applied_effective: None,
         client: DIRECT.clone(),
+        no_redirect: DIRECT_NO_REDIRECT.clone(),
     })
 });
 static SYSTEM_PROXY_CACHE: Lazy<RwLock<(Option<std::time::Instant>, String)>> =
     Lazy::new(|| RwLock::new((None, String::new())));
 static GITHUB_MIRROR: Lazy<RwLock<String>> = Lazy::new(|| RwLock::new(String::new()));
 /// Ignores every proxy: the fallback when the system proxy (Clash and the like, on 127.0.0.1) isn't running.
-static DIRECT: Lazy<reqwest::Client> = Lazy::new(|| base().no_proxy().build().unwrap());
+static DIRECT: Lazy<reqwest::Client> = Lazy::new(|| base(true).no_proxy().build().unwrap());
+static DIRECT_NO_REDIRECT: Lazy<reqwest::Client> = Lazy::new(|| base(false).no_proxy().build().unwrap());
 
 pub fn direct_client() -> reqwest::Client {
     DIRECT.clone()
 }
 
-fn base() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+pub fn direct_no_redirect_client() -> reqwest::Client {
+    DIRECT_NO_REDIRECT.clone()
+}
+
+fn base(follow_redirects: bool) -> reqwest::ClientBuilder {
+    let mut b = reqwest::Client::builder()
         .user_agent(UA)
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(120))
         .pool_idle_timeout(Duration::from_secs(20))
         .tcp_keepalive(Duration::from_secs(30))
         .gzip(true)
-        .brotli(true)
+        .brotli(true);
+    if !follow_redirects {
+        b = b.redirect(reqwest::redirect::Policy::none());
+    }
+    b
 }
 
 fn validate_proxy(proxy: &str) -> Result<String> {
@@ -70,8 +83,8 @@ fn build_no_proxy() -> Option<reqwest::NoProxy> {
     reqwest::NoProxy::from_string(&parts.join(","))
 }
 
-fn build_for_effective(effective: &str) -> Result<reqwest::Client> {
-    let mut b = base();
+fn build_for_effective(effective: &str, follow_redirects: bool) -> Result<reqwest::Client> {
+    let mut b = base(follow_redirects);
     let trimmed = effective.trim();
     if trimmed.is_empty() {
         b = b.no_proxy();
@@ -94,14 +107,18 @@ pub fn set_proxy(proxy: &str) -> Result<()> {
     let built = if trimmed.is_empty() {
         None
     } else {
-        Some(build_for_effective(&trimmed)?)
+        Some((
+            build_for_effective(&trimmed, true)?,
+            build_for_effective(&trimmed, false)?,
+        ))
     };
     let mut guard = CLIENT.write().unwrap_or_else(|e| e.into_inner());
     guard.configured = trimmed.clone();
     match built {
-        Some(client) => {
+        Some((client, no_redirect)) => {
             guard.applied_effective = Some(trimmed);
             guard.client = client;
+            guard.no_redirect = no_redirect;
         }
         None => {
             guard.applied_effective = None;
@@ -131,12 +148,11 @@ pub fn github_mirror() -> String {
     GITHUB_MIRROR.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-pub fn github_release_urls(original_url: &str) -> Vec<String> {
+pub fn github_release_urls_for(original_url: &str, has_proxy: bool, custom_mirror: &str) -> Vec<String> {
     if !original_url.starts_with("https://github.com/") {
         return vec![original_url.to_string()];
     }
-    const PUBLIC_MIRRORS: &[&str] = &["https://ghfast.top", "https://gh-proxy.com"];
-    let custom = github_mirror();
+    let custom = custom_mirror.trim().trim_end_matches('/');
     let mut urls = Vec::new();
     let mut push_unique = |u: String| {
         if !urls.contains(&u) {
@@ -146,13 +162,24 @@ pub fn github_release_urls(original_url: &str) -> Vec<String> {
     if !custom.is_empty() {
         push_unique(format!("{custom}/{original_url}"));
         push_unique(original_url.to_string());
-    } else {
+    } else if has_proxy {
         push_unique(original_url.to_string());
-        for m in PUBLIC_MIRRORS {
+        for m in PUBLIC_GITHUB_MIRRORS {
             push_unique(format!("{m}/{original_url}"));
         }
+    } else {
+        // Domestic users without a proxy get public mirrors first so they do not
+        // hang for 20-40s waiting on direct github.com connections to time out.
+        for m in PUBLIC_GITHUB_MIRRORS {
+            push_unique(format!("{m}/{original_url}"));
+        }
+        push_unique(original_url.to_string());
     }
     urls
+}
+
+pub fn github_release_urls(original_url: &str) -> Vec<String> {
+    github_release_urls_for(original_url, !effective_proxy().is_empty(), &github_mirror())
 }
 
 fn cached_system_proxy() -> String {
@@ -240,24 +267,35 @@ fn system_proxy() -> Option<String> {
     None
 }
 
-pub fn client() -> reqwest::Client {
+fn ensure_client_pair() -> (reqwest::Client, reqwest::Client) {
     let (configured, want) = resolve_target_proxy();
     {
         let guard = CLIENT.read().unwrap_or_else(|e| e.into_inner());
         if guard.configured == configured && guard.applied_effective.as_deref() == Some(want.as_str()) {
-            return guard.client.clone();
+            return (guard.client.clone(), guard.no_redirect.clone());
         }
     }
-    let built = build_for_effective(&want).unwrap_or_else(|err| {
-        eprintln!("警告：应用生效代理失败（{err}），已回退直连");
-        DIRECT.clone()
-    });
+    let built = build_for_effective(&want, true)
+        .and_then(|c| Ok((c, build_for_effective(&want, false)?)))
+        .unwrap_or_else(|err| {
+            eprintln!("警告：应用生效代理失败（{err}），已回退直连");
+            (DIRECT.clone(), DIRECT_NO_REDIRECT.clone())
+        });
     let mut guard = CLIENT.write().unwrap_or_else(|e| e.into_inner());
     if guard.configured == configured && guard.applied_effective.as_deref() != Some(want.as_str()) {
         guard.applied_effective = Some(want);
-        guard.client = built;
+        guard.client = built.0;
+        guard.no_redirect = built.1;
     }
-    guard.client.clone()
+    (guard.client.clone(), guard.no_redirect.clone())
+}
+
+pub fn client() -> reqwest::Client {
+    ensure_client_pair().0
+}
+
+pub fn no_redirect_client() -> reqwest::Client {
+    ensure_client_pair().1
 }
 
 /// A GET with up to two retries on connection-level failures, timeouts, 429 and 5xx.
@@ -309,6 +347,38 @@ pub fn describe(e: reqwest::Error) -> anyhow::Error {
 
 pub async fn get_text(url: &str) -> Result<String> {
     Ok(get(url).await?.text().await?)
+}
+
+/// SSRF-guarded GET: checks the initial URL and every redirect hop *before*
+/// following it, with retry + direct fallback matching [`get`].
+pub async fn safe_get(url: &str) -> Result<reqwest::Response> {
+    let mut last: Option<anyhow::Error> = None;
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(400 * attempt * attempt + 200)).await;
+        }
+        match crate::ssrf::safe_get_with_headers(&no_redirect_client(), url, None, Duration::from_secs(30)).await {
+            Ok(res) if res.status().is_server_error() || res.status().as_u16() == 429 => {
+                last = Some(anyhow!("请求失败（{}）：{}", res.status().as_u16(), url));
+            }
+            Ok(res) if !res.status().is_success() => return Err(anyhow!("请求失败（{}）：{}", res.status().as_u16(), url)),
+            Ok(res) => return Ok(res),
+            Err(e) if crate::ssrf::is_blocked_error(&e) => return Err(e),
+            Err(e) => last = Some(e),
+        }
+    }
+    if proxy().is_empty() && last.as_ref().is_some_and(|e| refused(&e.to_string())) {
+        if let Ok(res) = crate::ssrf::safe_get_with_headers(&direct_no_redirect_client(), url, None, Duration::from_secs(30)).await {
+            if res.status().is_success() {
+                return Ok(res);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("请求失败：{url}")))
+}
+
+pub async fn safe_get_text(url: &str) -> Result<String> {
+    Ok(safe_get(url).await?.text().await?)
 }
 
 pub async fn get_json(url: &str) -> Result<serde_json::Value> {
@@ -534,17 +604,22 @@ mod tests {
         let orig = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
         set_github_mirror("").unwrap();
         assert_eq!(github_mirror(), "");
-        let defaults = github_release_urls(orig);
-        assert_eq!(defaults[0], orig);
-        assert!(defaults.iter().any(|u| u.starts_with("https://ghfast.top/https://github.com/")));
-        assert!(defaults.iter().any(|u| u.starts_with("https://gh-proxy.com/https://github.com/")));
+        let with_proxy = github_release_urls_for(orig, true, "");
+        assert_eq!(with_proxy[0], orig);
+        assert!(with_proxy.iter().any(|u| u.starts_with("https://ghfast.top/https://github.com/")));
+        assert!(with_proxy.iter().any(|u| u.starts_with("https://gh-proxy.com/https://github.com/")));
+
+        let no_proxy = github_release_urls_for(orig, false, "");
+        assert!(no_proxy[0].starts_with("https://ghfast.top/https://github.com/"));
+        assert!(no_proxy[1].starts_with("https://gh-proxy.com/https://github.com/"));
+        assert_eq!(no_proxy.last().map(String::as_str), Some(orig));
 
         assert!(set_github_mirror("ftp://bad").is_err());
         assert!(set_github_mirror("not-a-url").is_err());
 
         set_github_mirror("  https://mirror.example.com/// ").unwrap();
         assert_eq!(github_mirror(), "https://mirror.example.com");
-        let custom = github_release_urls(orig);
+        let custom = github_release_urls_for(orig, false, &github_mirror());
         assert_eq!(
             custom,
             vec![

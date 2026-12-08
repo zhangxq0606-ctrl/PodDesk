@@ -373,7 +373,7 @@ async fn run_transcribe(
             send(json!({ "type": "progress", "stage": "正在拉取节目音频...", "pct": 0.05 }));
             let dest = job_dir.join(format!("audio.{}", infer_audio_ext(url)));
             let tx_p = tx.clone();
-            asr::download(url, &dest, cancel, move |received, total| {
+            asr::download_public(url, &dest, cancel, move |received, total| {
                 let frac = total.filter(|&t| t > 0).map(|t| received as f64 / t as f64).unwrap_or(0.0);
                 let _ = tx_p.send(Ok(Event::default().data(
                     json!({

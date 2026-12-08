@@ -515,24 +515,46 @@ pub async fn install_crispasr_variant(
     let asset = variant
         .asset_name()
         .ok_or_else(|| anyhow!("当前平台暂不支持离线 CrispASR（建议改用云端 ASR）"))?;
+    let expected = crate::integrity::crispasr_expected_sha256(asset).ok_or_else(|| {
+        anyhow!(
+            "CrispASR {CRISPASR_VERSION} 的安装包 {asset} 没有内置 SHA-256 校验值，\
+             已拒绝安装。请更新 PodDesk 或到 GitHub Releases 核对该文件。"
+        )
+    })?;
     let archive = data.join("bin").join(format!("{variant_prefix}-{asset}", variant_prefix = variant.as_str()));
     let orig_url = format!("https://github.com/CrispStrobe/CrispASR/releases/download/{CRISPASR_VERSION}/{asset}");
     let urls = crate::net::github_release_urls(&orig_url);
-    super::download_from_candidates(&urls, &archive, cancel, progress).await?;
-    // Reject archives whose bytes do not match the release-published SHA-256 before
-    // anything is extracted or executed — this is the mirror-poisoning guard.
-    if let Some(expected) = crate::integrity::crispasr_expected_sha256(asset) {
-        if let Err(e) = crate::integrity::verify_sha256(&archive, expected) {
-            let _ = tokio::fs::remove_file(&archive).await;
-            return Err(e);
+    let mut progress = progress;
+    let mut last_err = anyhow!("下载 CrispASR 失败");
+    let mut verified_ok = false;
+    for url in &urls {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(anyhow!("已取消"));
         }
-    } else {
-        // New CrispASR release without a pinned digest: fail closed rather than
-        // silently executing unverified binaries. Bump the table when upgrading.
-        let _ = tokio::fs::remove_file(&archive).await;
+        match super::download_attempts(url, &archive, cancel, 2, false, &mut progress).await {
+            Ok(()) => {
+                let p = archive.clone();
+                let check = tokio::task::spawn_blocking(move || crate::integrity::verify_sha256(&p, expected))
+                    .await
+                    .map_err(|e| anyhow!("校验任务异常：{e}"))?;
+                match check {
+                    Ok(()) => {
+                        verified_ok = true;
+                        break;
+                    }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&archive).await;
+                        last_err = e;
+                    }
+                }
+            }
+            Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+    if !verified_ok {
         return Err(anyhow!(
-            "CrispASR {CRISPASR_VERSION} 的安装包 {asset} 没有内置 SHA-256 校验值，\
-             已拒绝安装。请更新 PodDesk 或到 GitHub Releases 核对该文件。"
+            "CrispASR 下载或校验失败（{last_err}）。如国内无代理访问 GitHub 受限，请在「设置 › 网络」配置代理或自定义 GitHub 镜像后重试"
         ));
     }
     let dest = variant_dir(data, variant);

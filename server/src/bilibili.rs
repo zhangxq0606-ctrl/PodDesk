@@ -72,12 +72,11 @@ pub fn parse_video_id(video_id: &str) -> Option<(&str, u32)> {
 }
 
 pub fn is_short_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.contains("b23.tv/") || lower.contains("bili2233.cn/")
+    crate::ssrf::url_has_host(url, "b23.tv") || crate::ssrf::url_has_host(url, "bili2233.cn")
 }
 
 pub fn parse_url(url: &str) -> Option<BiliTarget> {
-    if !url.to_ascii_lowercase().contains("bilibili.com") {
+    if !crate::ssrf::url_has_host(url, "bilibili.com") {
         return None;
     }
     let page = re(r"[?&]p=(\d+)")
@@ -105,16 +104,22 @@ pub fn parse_url(url: &str) -> Option<BiliTarget> {
 }
 
 pub async fn resolve_short_url(url: &str) -> Result<BiliTarget> {
-    for client in http_clients() {
-        let Ok(res) = tokio::time::timeout(
-            Duration::from_secs(10),
-            client.get(url).header("User-Agent", BILI_UA).send(),
-        )
-        .await
-        else {
-            continue;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static(BILI_UA),
+    );
+    let clients = if net::effective_proxy().is_empty() {
+        vec![net::direct_no_redirect_client()]
+    } else {
+        vec![net::direct_no_redirect_client(), net::no_redirect_client()]
+    };
+    for client in clients {
+        let res = match crate::ssrf::safe_get_with_headers(&client, url, Some(&headers), Duration::from_secs(10)).await {
+            Ok(r) => r,
+            Err(e) if crate::ssrf::is_blocked_error(&e) => return Err(e),
+            Err(_) => continue,
         };
-        let Ok(res) = res else { continue };
         let final_url = res.url().as_str().to_string();
         if let Some(target) = parse_url(&final_url) {
             return Ok(target);
@@ -552,12 +557,20 @@ pub fn sort_cdn_urls(urls: Vec<String>) -> Vec<String> {
 struct CachedPlay {
     at: Instant,
     proxy: String,
-    logged_in: bool,
+    cookie_fp: Option<String>,
     info: PlayCandidates,
 }
 
 static PLAY_CACHE: Lazy<Mutex<HashMap<String, CachedPlay>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 const PLAY_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
+
+pub fn clear_play_cache() {
+    PLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn cookie_fingerprint(cookie: Option<&str>) -> Option<String> {
+    cookie.map(|c| short_hash(c, 16))
+}
 
 pub async fn fetch_play_candidates(
     data: &Path,
@@ -568,12 +581,13 @@ pub async fn fetch_play_candidates(
     yt_login: Option<&dyn crate::YtLoginBridge>,
 ) -> Result<PlayCandidates> {
     let cookie = resolve_cookie_header(data, yt_login);
+    let cookie_fp = cookie_fingerprint(cookie.as_deref());
     let proxy = net::effective_proxy();
     let key = format!("{bvid}:{page}:{qn_cap}");
     if !fresh {
         let mut guard = PLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = guard.get(&key) {
-            if hit.at.elapsed() < PLAY_CACHE_TTL && hit.proxy == proxy && hit.logged_in == cookie.is_some() {
+            if hit.at.elapsed() < PLAY_CACHE_TTL && hit.proxy == proxy && hit.cookie_fp == cookie_fp {
                 return Ok(hit.info.clone());
             }
         }
@@ -634,7 +648,7 @@ pub async fn fetch_play_candidates(
         CachedPlay {
             at: Instant::now(),
             proxy,
-            logged_in: info.cookie.is_some(),
+            cookie_fp,
             info: info.clone(),
         },
     );

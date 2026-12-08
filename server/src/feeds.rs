@@ -121,7 +121,7 @@ async fn resolve_apple_podcast_id(id: &str) -> Result<Source> {
 }
 
 async fn resolve_spotify(url: &str) -> Result<Source> {
-    let res = net::get(url).await?;
+    let res = net::safe_get(url).await?;
     let final_url = res.url().as_str().to_string();
     let html = res.text().await?;
     let parsed = parse_spotify_show_query(&final_url, &html);
@@ -193,7 +193,7 @@ pub async fn resolve(input: &str) -> Result<Source> {
             return Ok(Source::YouTubeVideo(id));
         }
     }
-    if url.contains("youtube.com") {
+    if crate::ssrf::url_has_host(&url, "youtube.com") {
         if let Some(c) = re(r"[?&]list=([A-Za-z0-9_-]+)").captures(&url) {
             return Ok(Source::Feed(format!("https://www.youtube.com/feeds/videos.xml?playlist_id={}", &c[1])));
         }
@@ -203,7 +203,7 @@ pub async fn resolve(input: &str) -> Result<Source> {
         if url.contains("feeds/videos.xml") {
             return Ok(Source::Feed(url));
         }
-        let html = net::get_text(&url).await?;
+        let html = net::safe_get_text(&url).await?;
         let id = re(r#"<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})""#)
             .captures(&html)
             .or_else(|| re(r#""externalId":"(UC[A-Za-z0-9_-]{22})""#).captures(&html))
@@ -212,20 +212,20 @@ pub async fn resolve(input: &str) -> Result<Source> {
             .ok_or_else(|| anyhow!("没有在这个页面找到 YouTube 频道"))?;
         return Ok(Source::Feed(channel_feed(&id)));
     }
-    if url.contains("podcasts.apple.com") {
+    if crate::ssrf::url_has_host(&url, "podcasts.apple.com") {
         let id = re(r"/id(\d+)")
             .captures(&url)
             .map(|c| c[1].to_string())
             .ok_or_else(|| anyhow!("无法识别 Apple Podcasts 链接"))?;
         return resolve_apple_podcast_id(&id).await;
     }
-    if url.contains("open.spotify.com/") || url.contains("spotify.link/") {
+    if crate::ssrf::url_has_host(&url, "open.spotify.com") || crate::ssrf::url_has_host(&url, "spotify.link") {
         return resolve_spotify(&url).await;
     }
-    if url.contains("xiaoyuzhoufm.com/podcast/") {
+    if crate::ssrf::url_has_host(&url, "xiaoyuzhoufm.com") && url.contains("/podcast/") {
         return Ok(Source::Xiaoyuzhou(url));
     }
-    if url.contains("xiaoyuzhoufm.com/episode/") {
+    if crate::ssrf::url_has_host(&url, "xiaoyuzhoufm.com") && url.contains("/episode/") {
         return Ok(Source::XiaoyuzhouEpisode(url));
     }
     if is_direct_media_url(&url) {
@@ -234,11 +234,8 @@ pub async fn resolve(input: &str) -> Result<Source> {
     if is_direct_feed(&url) {
         return Ok(Source::Feed(url));
     }
-    let res = net::get(&url).await?;
+    let res = net::safe_get(&url).await?;
     let final_url = res.url().as_str().to_string();
-    // Redirect re-check: the entry URL was public, but a 302 could have landed
-    // on an internal address; net::get follows redirects transparently.
-    crate::ssrf::ensure_public_http_url(&final_url).await?;
     let content_type = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -254,11 +251,12 @@ pub async fn resolve(input: &str) -> Result<Source> {
     }
     let head = body.trim_start().get(..800).unwrap_or(body.trim_start());
     if head.starts_with("<?xml") || head.contains("<rss") || head.contains("<feed") {
-        return Ok(Source::Feed(url));
+        return Ok(Source::Feed(final_url));
     }
     if let Some(c) = re(r#"<link[^>]+type="application/(?:rss|atom)\+xml"[^>]*href="([^"]+)""#).captures(&body) {
         let href = crate::transcript::decode_entities(&c[1]);
-        let abs = reqwest::Url::parse(&url)?.join(&href)?;
+        let abs = reqwest::Url::parse(&final_url)?.join(&href)?;
+        crate::ssrf::ensure_public_http_url(abs.as_str()).await?;
         return Ok(Source::Feed(abs.to_string()));
     }
     Err(anyhow!(
@@ -486,7 +484,7 @@ fn xyz_episode(e: &serde_json::Value, show_id: &str) -> Option<Episode> {
 }
 
 pub async fn xiaoyuzhou_show(url: &str) -> Result<(Show, Vec<Episode>)> {
-    let v = next_data(&net::get_text(url).await?)?;
+    let v = next_data(&net::safe_get_text(url).await?)?;
     let p = &v["props"]["pageProps"]["podcast"];
     let pid = p["pid"].as_str().ok_or_else(|| anyhow!("没有找到小宇宙节目"))?;
     let feed_url = format!("https://www.xiaoyuzhoufm.com/podcast/{pid}");
@@ -508,7 +506,7 @@ pub async fn xiaoyuzhou_show(url: &str) -> Result<(Show, Vec<Episode>)> {
 }
 
 pub async fn xiaoyuzhou_episode(url: &str) -> Result<Episode> {
-    let v = next_data(&net::get_text(url).await?)?;
+    let v = next_data(&net::safe_get_text(url).await?)?;
     let e = &v["props"]["pageProps"]["episode"];
     let mut ep = xyz_episode(e, "single").ok_or_else(|| anyhow!("没有找到这集节目"))?;
     ep.cover = ep.cover.or_else(|| e["podcast"]["image"]["middlePicUrl"].as_str().map(String::from));
@@ -519,7 +517,7 @@ pub async fn fetch_show(feed_url: &str, kind: &str) -> Result<(Show, Vec<Episode
     if kind == "xiaoyuzhou" {
         return xiaoyuzhou_show(feed_url).await;
     }
-    let xml = net::get_text(feed_url).await?;
+    let xml = net::safe_get_text(feed_url).await?;
     parse_feed(&xml, feed_url)
 }
 

@@ -50,4 +50,10 @@ describe("frontend engineering and design guardrails", () => {
     expect(stack.endsWith("sans-serif")).toBe(true);
     expect(/,\s*serif\s*$/i.test(stack)).toBe(false);
   });
+
+  it("keeps index.html free of inline scripts for strict CSP", () => {
+    const html = readFileSync(resolve(SRC_ROOT, "../index.html"), "utf8");
+    const inlineScripts = html.match(/<script(?![^>]*\bsrc=)[^>]*>/gi) ?? [];
+    expect(inlineScripts).toEqual([]);
+  });
 });

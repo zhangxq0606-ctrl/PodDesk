@@ -148,6 +148,10 @@ pub fn get_show(conn: &Connection, id: &str) -> Result<Option<Show>> {
 
 pub fn delete_show(conn: &Connection, id: &str) -> Result<()> {
     conn.execute(
+        "DELETE FROM blobs WHERE episode_id IN (SELECT id FROM episodes WHERE show_id=?1 AND starred=0 AND id NOT IN (SELECT episode_id FROM transcripts))",
+        [id],
+    )?;
+    conn.execute(
         "DELETE FROM episodes WHERE show_id=?1 AND starred=0 AND id NOT IN (SELECT episode_id FROM transcripts)",
         [id],
     )?;

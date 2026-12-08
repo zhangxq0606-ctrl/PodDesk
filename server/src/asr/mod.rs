@@ -77,7 +77,18 @@ pub async fn download(
     cancel: &AtomicBool,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
-    download_attempts(url, dest, cancel, 4, progress).await
+    download_attempts(url, dest, cancel, 4, false, progress).await
+}
+
+/// Same as [`download`], but enforces SSRF public-host checks on the initial URL
+/// and every `3xx` redirect hop before connecting (for feed-supplied audio URLs).
+pub async fn download_public(
+    url: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<()> {
+    download_attempts(url, dest, cancel, 4, true, progress).await
 }
 
 /// Tries candidate URLs in order (2 attempts each when multiple, 4 when single),
@@ -97,7 +108,7 @@ pub async fn download_from_candidates(
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消"));
         }
-        match download_attempts(url, dest, cancel, attempts, &mut progress).await {
+        match download_attempts(url, dest, cancel, attempts, false, &mut progress).await {
             Ok(()) => return Ok(()),
             Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => last_err = e,
@@ -108,11 +119,12 @@ pub async fn download_from_candidates(
     ))
 }
 
-async fn download_attempts(
+pub(crate) async fn download_attempts(
     url: &str,
     dest: &Path,
     cancel: &AtomicBool,
     max_attempts: u32,
+    verify_ssrf: bool,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
     let part = dest.with_extension("part");
@@ -134,15 +146,42 @@ async fn download_attempts(
             tokio::time::sleep(std::time::Duration::from_millis(700 * attempt as u64)).await;
         }
 
-        let mut req = net::client().get(url);
-        if received > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={received}-"));
-        }
-        let res = match req.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = e.into();
-                continue;
+        let res = if verify_ssrf {
+            let mut extra = reqwest::header::HeaderMap::new();
+            if received > 0 {
+                if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("bytes={received}-")) {
+                    extra.insert(reqwest::header::RANGE, v);
+                }
+            }
+            match crate::ssrf::safe_get_with_headers(
+                &net::no_redirect_client(),
+                url,
+                (!extra.is_empty()).then_some(&extra),
+                std::time::Duration::from_secs(30),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) if crate::ssrf::is_blocked_error(&e) => {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return Err(e);
+                }
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            }
+        } else {
+            let mut req = net::client().get(url);
+            if received > 0 {
+                req = req.header(reqwest::header::RANGE, format!("bytes={received}-"));
+            }
+            match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = e.into();
+                    continue;
+                }
             }
         };
 

@@ -1,5 +1,4 @@
 //! Three-tier local ASR model catalog, Silero VAD companion, and GGUF discovery/download.
-use super::download;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -147,37 +146,67 @@ pub fn has_vad_model(data: &Path) -> bool {
     p.is_file() && std::fs::metadata(&p).is_ok_and(|m| m.len() > 100 * 1024)
 }
 
+async fn verify_existing_or_download(
+    urls: &[String],
+    dest: &Path,
+    expected_sha256: &'static str,
+    cancel: &AtomicBool,
+    fallback_msg: &str,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf> {
+    if dest.is_file() {
+        let p = dest.to_path_buf();
+        let ok = tokio::task::spawn_blocking(move || crate::integrity::verify_sha256(&p, expected_sha256).is_ok())
+            .await
+            .unwrap_or(false);
+        if ok {
+            return Ok(dest.to_path_buf());
+        }
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    let mut last_err = anyhow!("{fallback_msg}");
+    for url in urls {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已取消"));
+        }
+        match super::download_attempts(url, dest, cancel, 2, false, &mut progress).await {
+            Ok(()) => {
+                let p = dest.to_path_buf();
+                let verified = tokio::task::spawn_blocking(move || crate::integrity::verify_sha256(&p, expected_sha256))
+                    .await
+                    .map_err(|e| anyhow!("校验任务异常：{e}"))?;
+                match verified {
+                    Ok(()) => return Ok(dest.to_path_buf()),
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(dest).await;
+                        last_err = e;
+                    }
+                }
+            }
+            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
 pub async fn download_vad_model(
     data: &Path,
     cancel: &AtomicBool,
     mirror_first: bool,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf> {
     let dest = vad_model_path(data);
-    if has_vad_model(data) {
-        return Ok(dest);
-    }
     let hosts = if mirror_first {
         ["hf-mirror.com", "huggingface.co"]
     } else {
         ["huggingface.co", "hf-mirror.com"]
     };
-    let mut err = anyhow!("下载 Silero VAD 模型失败");
-    for host in hosts {
-        let url = format!("https://{host}/{VAD_REPO}/resolve/main/{VAD_FILE}");
-        match download(&url, &dest, cancel, &mut progress).await {
-            Ok(()) => match crate::integrity::verify_sha256(&dest, VAD_SHA256) {
-                Ok(()) => return Ok(dest),
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    return Err(e);
-                }
-            },
-            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
-            Err(e) => err = e,
-        }
-    }
-    Err(err)
+    let urls: Vec<String> = hosts
+        .iter()
+        .map(|h| format!("https://{h}/{VAD_REPO}/resolve/main/{VAD_FILE}"))
+        .collect();
+    verify_existing_or_download(&urls, &dest, VAD_SHA256, cancel, "下载 Silero VAD 模型失败", progress).await
 }
 
 pub fn is_supported_gguf(name: &str) -> bool {
@@ -459,34 +488,20 @@ pub async fn download_model(
     id: &str,
     cancel: &AtomicBool,
     mirror_first: bool,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf> {
     let m = spec(id).ok_or_else(|| anyhow!("未知语音模型：{id}"))?;
     let dest = models_dir(data).join(m.file);
-    if dest.is_file() {
-        return Ok(dest);
-    }
     let hosts = if mirror_first {
         ["hf-mirror.com", "huggingface.co"]
     } else {
         ["huggingface.co", "hf-mirror.com"]
     };
-    let mut err = anyhow!("下载模型失败");
-    for host in hosts {
-        let url = format!("https://{host}/{}/resolve/main/{}", m.repo, m.file);
-        match download(&url, &dest, cancel, &mut progress).await {
-            Ok(()) => match crate::integrity::verify_sha256(&dest, m.sha256) {
-                Ok(()) => return Ok(dest),
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    return Err(e);
-                }
-            },
-            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
-            Err(e) => err = e,
-        }
-    }
-    Err(err)
+    let urls: Vec<String> = hosts
+        .iter()
+        .map(|h| format!("https://{h}/{}/resolve/main/{}", m.repo, m.file))
+        .collect();
+    verify_existing_or_download(&urls, &dest, m.sha256, cancel, "下载模型失败", progress).await
 }
 
 #[cfg(test)]
@@ -537,6 +552,49 @@ mod tests {
         f.write_all(&[0u8]).unwrap();
         drop(f);
         assert!(looks_like_gguf(&sv));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_next_mirror_when_first_payload_fails_sha256() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let good_bytes = b"valid-model-payload-bytes";
+        let expected_hex: &'static str = Box::leak(hex::encode(Sha256::digest(good_bytes)).into_boxed_str());
+        let bad_bytes = b"poisoned-mirror-bytes";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body: &[u8] = if req.contains("GET /bad ") { bad_bytes } else { good_bytes };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("pdesk-dl-fb-{}", uuid::Uuid::new_v4()));
+        let dest = dir.join("model.bin");
+        let cancel = AtomicBool::new(false);
+        let urls = vec![
+            format!("http://127.0.0.1:{}/bad", addr.port()),
+            format!("http://127.0.0.1:{}/good", addr.port()),
+        ];
+        let out = verify_existing_or_download(&urls, &dest, expected_hex, &cancel, "fail", |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), good_bytes);
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

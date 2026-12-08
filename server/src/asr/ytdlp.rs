@@ -1,5 +1,5 @@
 //! `yt-dlp` audio/stream fallback, optional Netscape `cookies.txt`, and `streams.json` caching.
-use super::download;
+use super::download_attempts;
 use crate::net;
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
@@ -70,12 +70,13 @@ pub async fn install_ytdlp(data: &Path, cancel: &AtomicBool, mut progress: impl 
     let name = ytdlp_asset();
     let dest = data.join("bin").join(exe("yt-dlp"));
     let bases = net::github_release_urls(YTDLP_GITHUB);
+    let expected = fetch_ytdlp_sha256(&bases, name).await?;
     let mut last_err = anyhow!("下载 yt-dlp 失败");
     for base in &bases {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消"));
         }
-        match fetch_checked(base, name, &dest, cancel, &mut progress).await {
+        match fetch_checked(base, name, &expected, &dest, cancel, &mut progress).await {
             Ok(()) => {
                 #[cfg(unix)]
                 {
@@ -93,32 +94,53 @@ pub async fn install_ytdlp(data: &Path, cancel: &AtomicBool, mut progress: impl 
     ))
 }
 
+async fn fetch_ytdlp_sums_one(url: &str, asset: &str) -> std::result::Result<String, String> {
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        net::client().get(url).send(),
+    )
+    .await;
+    match resp {
+        Ok(Ok(r)) if r.status().is_success() => match r.text().await {
+            Ok(text) => crate::update::parse_sha256_entry(&text, asset)
+                .ok_or_else(|| format!("校验清单里没有 {asset}")),
+            Err(e) => Err(format!("读取校验清单失败：{e}")),
+        },
+        Ok(Ok(r)) => Err(format!("校验清单返回 HTTP {}", r.status().as_u16())),
+        Ok(Err(e)) => Err(net::describe(e).to_string()),
+        Err(_) => Err("请求校验清单超时".into()),
+    }
+}
+
+async fn fetch_ytdlp_sha256(bases: &[String], asset: &str) -> Result<String> {
+    let urls: Vec<String> = bases.iter().map(|b| format!("{b}/SHA2-256SUMS")).collect();
+    let results = futures_util::future::join_all(urls.iter().map(|u| fetch_ytdlp_sums_one(u, asset))).await;
+    let obs: Vec<(&str, std::result::Result<String, String>)> =
+        urls.iter().map(String::as_str).zip(results).collect();
+    crate::update::reconcile_sha256_observations(&obs)
+}
+
 async fn fetch_checked(
     base: &str,
     name: &str,
+    expected_sha256: &str,
     dest: &Path,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    let sums = net::get_text(&format!("{base}/SHA2-256SUMS")).await?;
-    let want = sums
-        .lines()
-        .find_map(|l| {
-            let mut it = l.split_whitespace();
-            let (hash, file) = (it.next()?, it.next()?);
-            (file.trim_start_matches('*') == name).then(|| hash.to_lowercase())
-        })
-        .ok_or_else(|| anyhow!("校验清单里没有 {name}"))?;
     let tmp = dest.with_extension("download");
-    if let Err(e) = download(&format!("{base}/{name}"), &tmp, cancel, |a, b| progress(a, b)).await {
+    if let Err(e) = download_attempts(&format!("{base}/{name}"), &tmp, cancel, 2, false, |a, b| progress(a, b)).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(e);
     }
-    let got = hex::encode(Sha256::digest(tokio::fs::read(&tmp).await?));
-    if got != want {
+    let tmp_check = tmp.clone();
+    let expected = expected_sha256.to_string();
+    let verified = tokio::task::spawn_blocking(move || crate::integrity::verify_sha256(&tmp_check, &expected))
+        .await
+        .map_err(|e| anyhow!("校验任务异常：{e}"))?;
+    if let Err(e) = verified {
         let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(anyhow!("yt-dlp 校验失败（{base}）"));
+        return Err(e);
     }
     tokio::fs::rename(&tmp, dest).await?;
     Ok(())
