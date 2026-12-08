@@ -3,12 +3,12 @@ lifecycle: normal-development
 foundation: complete
 active_goal: null
 work_status: active
-last_verified: 2026-12-07
+last_verified: 2026-12-08
 ---
 
 # 当前里程碑
 
-`v0.4.0` 已完成单集收藏、收听统计、工作区化 6 分类设置（含双语顺序、卡片式更新日志与浅色柔纸精修）、YouTube 字幕限流兜底及全仓升版校验，待推送 `main` 跑通三路 CI 后打标签发布；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。
+`v0.4.2` 已完成安全闭环（跳转前 SSRF 守卫、跨站写请求拦截与真实 CSP 下发）与国内无代理下载/更新加速（镜像优先、并发校验清单比对及单镜像坏包自动回退），本地全检通过并准备推送打标签发布；对外变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 # 已验证能力
 
@@ -41,6 +41,7 @@ last_verified: 2026-12-07
 
 # 最近完成
 
+- **2026-12-08（`v0.4.2`：安全闭环与国内无代理提速）**：补齐 ASR/字幕/Feed 跳转前 SSRF 检查、跨站 `Origin`/`Sec-Fetch-Site` 拦截、页面真实 CSP 下发、代理账密脱敏与 B站换号缓存失效；无代理更新检查与多通道校验并发化，模型/引擎校验失败自动顺延下一镜像。本地前端单测/构建、`cargo test`（98 passed）与桌面单测（2 passed）全过，待真机无代理实测。
 - **2026-12-04（工程护栏自动化与文档去重）**：Vitest 新增前端红线守卫（禁用 `window.confirm/alert/prompt`、锁定 `--font-serif` 与 `src/dev/` 懒加载隔离），`npm run build` 自动执行 `LAB_HITS=0` 产物校验；更新 `PROJECT.md` / `ARCHITECTURE.md` / `OPERATIONS.md` / `DESIGN_SYSTEM.md` 消除过时状态并修补死链。
 - **2026-12-02（单集收藏、收听统计与工作区化设置）**：前后端打通收藏与墙钟收听心跳统计（`StatsView`），设置页重排为工作区 6 分类（支持双语上下顺序与内嵌卡片更新日志），`typecheck`/Vitest（12 文件 47 用例）/Vite/`cargo test`（85 passed）通过，待图形界面实机验收。
 - **2026-12-02（YouTube 字幕限流透传兜底与单语标题）**：YouTube 抓轨透传 429/401/403 并接入登录态/`cookies.txt` 自动重试与快捷修复入口；外文单集标题收口为「仅中文/仅原文」。本地 Vitest/Vite/`cargo test` 全过，待桌面实机复核。
