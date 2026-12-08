@@ -35,7 +35,7 @@ regex = "1"
 urlencoding = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 uuid = { version = "1", features = ["v4"] }
-symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "wav", "flac", "ogg", "vorbis", "pcm"] }
+symphonia = { version = "0.6", features = ["mp3", "aac", "isomp4", "wav", "flac", "ogg", "vorbis", "pcm"] }
 base64 = "0.22"
 sha2 = "0.10"
 flate2 = "1"
