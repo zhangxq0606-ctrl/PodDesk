@@ -12,6 +12,7 @@
 <link rel="canonical" href="https://poddesk.captainxq.me/">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%2323201E'/%3E%3Crect x='7.8' y='10.8' width='2.6' height='7.4' rx='1.3' fill='%23FAF7F2'/%3E%3Crect x='12.4' y='7.4' width='2.6' height='14.2' rx='1.3' fill='%23FAF7F2'/%3E%3Crect x='17' y='10.2' width='2.6' height='8.6' rx='1.3' fill='%23FAF7F2'/%3E%3Ccircle cx='21.4' cy='7.4' r='2.6' fill='%23D4622A'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="shared.css">
+<script defer src="https://dash.captainxq.me/p.js" data-site="poddesk"></script>
 <style>
 /* PodDesk 官网（暗室声学宣传页 · 5 屏整屏翻页版）
  1. 首屏：高动态声场波浪 + 激光准星竖线 + 锁高零抖动双语字幕
@@ -692,11 +693,11 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
    <p class="fin-sub">开源免费、本地运行，原生支持 Windows 与 macOS。</p>
 
    <div class="fin-actions" id="fin-actions">
-    <a class="btn fin-dl btn-p" data-os="win" data-rel-href="winProxyUrl" data-rel-download="winFileName" href="/dl/v0.4.2/PodDesk_0.4.2_x64-setup.exe" download="PodDesk_0.4.2_x64-setup.exe">
+    <a class="btn fin-dl btn-p" data-os="win" data-ev="dl_footer_win" data-rel-href="winProxyUrl" data-rel-download="winFileName" href="/dl/v0.4.2/PodDesk_0.4.2_x64-setup.exe" download="PodDesk_0.4.2_x64-setup.exe">
      <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8.2v8.2H3V3zm9.8 0H21v8.2h-8.2V3zM3 12.8h8.2V21H3v-8.2zm9.8 0H21V21h-8.2v-8.2z"/></svg>
      <span>下载 Windows 版</span>
     </a>
-    <a class="btn fin-dl fin-sec" data-os="mac" data-rel-href="macProxyUrl" data-rel-download="macFileName" href="/dl/v0.4.2/PodDesk_0.4.2_aarch64.dmg" download="PodDesk_0.4.2_aarch64.dmg">
+    <a class="btn fin-dl fin-sec" data-os="mac" data-ev="dl_footer_mac" data-rel-href="macProxyUrl" data-rel-download="macFileName" href="/dl/v0.4.2/PodDesk_0.4.2_aarch64.dmg" download="PodDesk_0.4.2_aarch64.dmg">
      <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.52 12.7c-.03-2.55 2.08-3.78 2.18-3.84-1.19-1.74-3.04-1.98-3.69-2.01-1.56-.16-3.06.93-3.85.93-.8 0-2.02-.91-3.33-.88-1.7.03-3.27.99-4.15 2.52-1.78 3.08-.45 7.64 1.27 10.14.84 1.22 1.85 2.59 3.17 2.54 1.28-.05 1.76-.82 3.3-.82 1.54 0 1.98.82 3.32.79 1.38-.02 2.24-1.24 3.08-2.46.97-1.42 1.37-2.8 1.39-2.87-.03-.01-2.66-1.02-2.69-4.04zM13.99 5.3c.7-.85 1.18-2.03 1.05-3.2-1.01.04-2.24.67-2.96 1.52-.64.74-1.21 1.94-1.06 3.09 1.13.09 2.28-.56 2.97-1.41z"/></svg>
      <span>下载 macOS 版</span>
     </a>
@@ -708,7 +709,7 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
      <span>若长时间未弹出下载，可改用：</span>
      <a id="fin-alt-mirror" href="https://ghfast.top/https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.4.2/PodDesk_0.4.2_x64-setup.exe" target="_blank" rel="noreferrer">备用国内镜像</a>
      <span aria-hidden="true">·</span>
-     <a id="fin-alt-github" href="https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.4.2/PodDesk_0.4.2_x64-setup.exe" target="_blank" rel="noreferrer">GitHub 原链</a>
+     <a id="fin-alt-github" data-ev="dl_github" href="https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.4.2/PodDesk_0.4.2_x64-setup.exe" target="_blank" rel="noreferrer">GitHub 原链</a>
     </div>
    </div>
 
@@ -721,7 +722,7 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
    </div>
 
    <div class="fin-guide-wrap">
-    <button type="button" class="fin-guide-toggle" id="fin-guide-toggle" aria-expanded="false" aria-controls="fin-drawer">
+    <button type="button" class="fin-guide-toggle" id="fin-guide-toggle" data-ev="guide_gatekeeper" aria-expanded="false" aria-controls="fin-drawer">
      <span>首次安装遇系统安全提示？查看放行方式</span>
      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </button>
