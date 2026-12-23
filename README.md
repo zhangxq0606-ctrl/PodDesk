@@ -87,7 +87,7 @@ npm run build && cargo run --manifest-path server/Cargo.toml
 
 ## 文档与反馈
 
-- **项目文档**：[更新日志](CHANGELOG.md) · [架构设计](docs/ARCHITECTURE.md) · [视觉与主题契约](docs/DESIGN_SYSTEM.md) · [开发与发版手册](docs/OPERATIONS.md)
+- **项目文档**：[更新日志](CHANGELOG.md) · [架构设计](docs/ARCHITECTURE.md) · [视觉与主题契约](docs/DESIGN_SYSTEM.md) · [开发与发版手册](docs/OPERATIONS.md) · [代码签名政策](CODE_SIGNING_POLICY.md)
 - **参与反馈**：欢迎通过 [Issue 模板](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose) 提交运行问题或功能建议。
 
 ## 致谢与开源协议

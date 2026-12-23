@@ -87,7 +87,7 @@ Checks: `npm run test` · `npm run typecheck` · `npm run version:check` · `car
 
 ## Docs & feedback
 
-- **Project docs**: [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Design system](docs/DESIGN_SYSTEM.md) · [Operations](docs/OPERATIONS.md)
+- **Project docs**: [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Design system](docs/DESIGN_SYSTEM.md) · [Operations](docs/OPERATIONS.md) · [Code Signing Policy](CODE_SIGNING_POLICY.md)
 - **Feedback**: welcome via the [Issue templates](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose).
 
 ## Credits & license
