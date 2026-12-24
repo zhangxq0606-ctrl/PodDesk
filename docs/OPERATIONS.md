@@ -20,7 +20,7 @@
 1. **单一主干，不留长期分支**：不设立长期 `win` 或 `mac` 分支。每次切换设备开工前，第一步执行 `git pull --ff-only origin main`。
 2. **分支与合并策略**：
    - 文档、官网文案或单一平台明显小修：在确认范围内可直接提交并推至 `main`。
-   - 功能开发、跨平台核心改动（桌面壳/构建脚本/ASR/公共接口）：从最新 `main` 拉出短期分支（如 `feat/xxx`、`fix/xxx`），推至 GitHub 提 PR → 等待 `CI`（`web` + `windows-latest` + `macos-26`）三路全绿 → 使用 **Squash and merge** 合入（仓库已启用合并后自动删分支）。
+   - 功能开发、跨平台核心改动（桌面壳/构建脚本/ASR/公共接口）：从最新 `main` 拉出短期分支（如 `feat/xxx`、`fix/xxx`），推至 GitHub 提 PR → 等待 `CI`（`web` + `windows-latest` + `macos-15`）三路全绿 → 使用 **Squash and merge** 合入（仓库已启用合并后自动删分支）。
    - `main` 不强制必须他人评审（避免独立开发卡死自己），但合并跨平台改动以 CI 三绿为准。
 3. **跨平台工程防呆护栏**：
    - **换行符**：[.gitattributes](../.gitattributes) 强制文本统一为 `LF`，仅 `.ps1`/`.cmd`/`.bat` 保留 `CRLF`。
@@ -58,7 +58,7 @@
    git tag -a v<X.Y.Z> -m "Release v<X.Y.Z>"
    git push origin v<X.Y.Z>
    ```
-   `release.yml` 会先校验 `--tag v<X.Y.Z>` 与全仓 5 处版本一致，再在 `windows-latest` 与 `macos-26` 并行打包 `.exe` 与 `.dmg`，最终自动创建带 `SHA256SUMS.txt` 的 **GitHub Release 草稿（Pre-release）**。
+   `release.yml` 会先校验 `--tag v<X.Y.Z>` 与全仓 5 处版本一致，再在 `windows-latest` 与 `macos-15` 并行打包 `.exe` 与 `.dmg`，最终自动创建带 `SHA256SUMS.txt` 的 **GitHub Release 草稿（Pre-release）**。
 5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.captainxq.me/` 实地点一遍双端下载：
    - **主下载按钮**：Windows 与 macOS 各点一次，确认拉起 `PodDesk_<X.Y.Z>_x64-setup.exe` / `PodDesk_<X.Y.Z>_aarch64.dmg`，文件名与版本号对得上。
    - **备用通道**：展开下载提示后分别点「备用国内镜像」（`ghfast.top`）与「GitHub 原链」，两者都能正常开始下载。
