@@ -4,7 +4,7 @@
 
 # PodDesk
 
-[English](README.md) | [中文](README.zh-CN.md)
+[中文](README.md) | **English**
 
 **Your AI podcast desk — turn any episode into bilingual, searchable knowledge.**
 
@@ -25,7 +25,7 @@ PodDesk is an AI workbench for bilingual podcasts and YouTube videos: pull trans
 </div>
 
 <details>
-<summary>See the dark channel view (screenshot archived in history)</summary>
+<summary>See the dark channel view (subscriptions and monthly archive)</summary>
 <br />
 <p align="center">
   <img src="docs/images/channel-dark.png" width="880" alt="PodDesk dark channel library" />
@@ -37,8 +37,8 @@ PodDesk is an AI workbench for bilingual podcasts and YouTube videos: pull trans
 ## Highlights
 
 - **Many sources, straight to transcript**: YouTube (auto Shorts support), bilibili (QR login, official/AI subtitles per sub-part), Apple Podcasts, Xiaoyuzhou, RSS, Spotify show pages, direct media URLs (≤ 512 MB), plus `.srt` / `.vtt` / plain-text import.
-- **Local AI transcription when subtitles are missing**: SenseVoice-Small / Qwen3-ASR 0.6B / 1.7B GGUF models with CrispASR + Silero VAD, automatic Vulkan / CUDA / Metal / CPU selection; cloud transcription (Groq, OpenAI-compatible) also supported.
-- **Bilingual knowledge output**: large-model translation aligned sentence-by-sentence with the transcript; video episodes embed subtitles in-frame; display as bilingual / original / translation.
+- **Local AI transcription when subtitles are missing**: SenseVoice-Small / Qwen3-ASR 0.6B / 1.7B GGUF models with CrispASR + Silero VAD, automatic Vulkan / CUDA / Metal / CPU selection; cloud transcription (Doubao, SiliconFlow, Groq, OpenAI-compatible) also supported.
+- **Glossary-aware bilingual translation**: batch LLM translation aligned sentence-by-sentence with the transcript (can also trigger directly after outline generation); channel names stay original while episode titles switch between Chinese-first / original-first / original-only.
 - **CLI agents as listening companions**: auto-detects up to 5 logged-in local CLI agents (Claude Code, Codex, Antigravity CLI, Kimi Code, OpenCode), plus DeepSeek / OpenAI / Claude / Gemini / Ollama APIs for in-context Q&A with `[mm:ss]` citations and Markdown export.
 - **Light, private, controllable**: 8 built-in light/dark themes, Tauri v2 installer ≈ 6–9 MB, versioned SQLite storage, API keys in the OS keychain — no audio ever uploaded without your explicit choice.
 

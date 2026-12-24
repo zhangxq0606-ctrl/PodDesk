@@ -20,8 +20,8 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -64,14 +64,14 @@ jobs:
             bundle_path: desktop/target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: npm
       - name: Install Rust toolchain
         run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             server -> target
@@ -93,7 +93,7 @@ jobs:
             exit 1
           fi
           ls -lh "${files[@]}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.bundle_path }}
@@ -105,22 +105,30 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-assets
           merge-multiple: true
       - name: Verify dual-platform assets and compute checksums
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           cd release-assets
           shopt -s nullglob
           win=( *.exe )
           mac=( *.dmg )
-          if [ "${#win[@]}" -eq 0 ] || [ "${#mac[@]}" -eq 0 ]; then
-            echo "Expected both .exe and .dmg assets" >&2
+          ver="${TAG#v}"
+          if [ "${#win[@]}" -ne 1 ] || [ "${#mac[@]}" -ne 1 ] || [ ! -s "${win[0]}" ] || [ ! -s "${mac[0]}" ]; then
+            echo "Expected exactly one non-empty .exe and one non-empty .dmg asset" >&2
             ls -la
             exit 1
           fi
-          sha256sum *.exe *.dmg > SHA256SUMS.txt
+          if [[ "${win[0]}" != *"$ver"* ]] || [[ "${mac[0]}" != *"$ver"* ]]; then
+            echo "Asset filenames do not match release version $ver" >&2
+            ls -la
+            exit 1
+          fi
+          sha256sum "${win[0]}" "${mac[0]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create or update GitHub Release draft
         env:
@@ -128,15 +136,19 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+          if is_draft=$(gh release view "$TAG" -R "$REPO" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$is_draft" != "true" ]; then
+              echo "Refusing to overwrite already published release $TAG (isDraft=$is_draft)" >&2
+              exit 1
+            fi
             gh release upload "$TAG" release-assets/* --clobber -R "$REPO"
           else
             cat <<'EOF' | sed "s/__TAG__/${TAG}/g" > release-notes.md
           PodDesk __TAG__ 内测版（Windows 10/11 x64 + macOS Apple Silicon）
 
           ### 下载与安装
-          - **Windows**：下载 `*_x64-setup.exe`（约 6.3 MB，已随包附带 VC++ 运行库）。
-          - **macOS (Apple Silicon)**：下载 `*_aarch64.dmg`（约 8.5 MB），打开后将 PodDesk 拖入「应用程序」（离线转写默认启用 Metal 加速）。
+          - **Windows**：下载 `*_x64-setup.exe`（已随包附带 VC++ 运行库，免管理员安装）。
+          - **macOS (Apple Silicon)**：下载 `*_aarch64.dmg`，打开后将 PodDesk 拖入「应用程序」（离线转写默认启用 Metal 加速）。
 
           ### 首次打开提示（开源未签名版）
           - **Windows SmartScreen**：遇到「已保护你的电脑」时，点击「更多信息」→「仍要运行」。
