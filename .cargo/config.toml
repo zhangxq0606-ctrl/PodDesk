@@ -1,0 +1,3 @@
+[build]
+# Share desktop/target so server/ and desktop/ do not compile duplicate dependencies.
+target-dir = "desktop/target"
