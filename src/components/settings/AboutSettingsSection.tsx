@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownToLine,
+  Check,
   Code2,
   ExternalLink,
   Globe,
@@ -171,8 +172,23 @@ export function AboutSettingsSection() {
   );
 
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [copiedVer, setCopiedVer] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
   const releases = useMemo(() => parseChangelog(changelogRaw), []);
   const version = health?.version ?? "0.4.0";
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  const handleCopyVersion = async () => {
+    try {
+      await navigator.clipboard.writeText(`PodDesk v${version}`);
+      setCopiedVer(true);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedVer(false), 1500);
+    } catch {
+      notify(`当前版本：PodDesk v${version}`);
+    }
+  };
 
   const handleCheckUpdate = async () => {
     if (updateInfo?.hasUpdate) {
@@ -202,7 +218,22 @@ export function AboutSettingsSection() {
           <div className="about-identity">
             <div className="about-name-row">
               <h2>PodDesk</h2>
-              <span className="about-ver">v{version}</span>
+              <button
+                type="button"
+                className={`about-ver ${copiedVer ? "is-copied" : ""}`}
+                onClick={() => void handleCopyVersion()}
+                title="点击复制版本号"
+                aria-label={`当前版本 v${version}，点击复制`}
+              >
+                {copiedVer ? (
+                  <>
+                    <Check size={11} />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <span>v{version}</span>
+                )}
+              </button>
             </div>
             <p className="about-tagline">优雅、高效的长内容工作台</p>
           </div>
@@ -211,7 +242,7 @@ export function AboutSettingsSection() {
         <div className="about-actions">
           <button
             type="button"
-            className={`btn sm ${updateInfo?.hasUpdate ? "primary" : ""}`}
+            className={`btn primary about-primary-btn ${updateInfo?.hasUpdate ? "has-update" : ""}`}
             onClick={() => void handleCheckUpdate()}
             disabled={checkingUpdate}
           >
@@ -231,14 +262,14 @@ export function AboutSettingsSection() {
             </span>
           </button>
 
-          <button type="button" className="btn sm" onClick={() => setChangelogOpen(true)}>
+          <button type="button" className="btn about-sec-btn" onClick={() => setChangelogOpen(true)}>
             <History size={13} />
             <span>更新日志</span>
           </button>
 
           <button
             type="button"
-            className="btn sm"
+            className="btn about-sec-btn"
             onClick={() => window.dispatchEvent(new CustomEvent("poddesk:replay-splash"))}
           >
             <Play size={13} />
@@ -289,7 +320,9 @@ export function AboutSettingsSection() {
 
       <footer className="about-foot">
         <span>AGPL-3.0-only 开源许可</span>
-        <span>by 比特海盗</span>
+        <span className="about-sig">
+          <em>by</em>比特海盗
+        </span>
       </footer>
 
       {changelogOpen && (
