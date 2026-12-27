@@ -20,6 +20,12 @@ import {
 } from "./lib/themes";
 import { upsertRecentTop } from "./lib/recent";
 import { flushListen } from "./lib/listen";
+import {
+  formatAutoRefreshStatus,
+  parseAutoRefreshTimestamp,
+  shouldRunStartupAutoRefresh,
+  summarizeAutoRefresh,
+} from "./lib/autoRefresh";
 
 export type View =
   | { kind: "home" }
@@ -95,6 +101,7 @@ export interface Prefs {
   asrLang: string;
   chatInstruction: string;
   chatInstructionEnabled: boolean;
+  autoRefreshOnLaunch: boolean;
 }
 
 const PREFS_KEY = "podcast-desk-prefs";
@@ -125,6 +132,7 @@ const DEFAULT_PREFS: Prefs = {
   asrLang: "auto",
   chatInstruction: "",
   chatInstructionEnabled: true,
+  autoRefreshOnLaunch: true,
 };
 
 export function resolveLocalModelId(choice: string, status: AsrModelsStatus | null): string {
@@ -164,6 +172,7 @@ function readPrefs(): Prefs {
       translateEngine: "llm",
       titleDisplayMode,
       autoTranslateTitles: titleDisplayMode !== "orig-only",
+      autoRefreshOnLaunch: raw.autoRefreshOnLaunch !== false,
       lightTheme: normalizeLightTheme(raw.lightTheme),
       darkTheme: normalizeDarkTheme(raw.darkTheme),
     };
@@ -200,6 +209,7 @@ interface AppStore {
   showHasMore: Record<string, boolean>;
   episodeCache: Record<string, Episode>;
   refreshingAll: boolean;
+  autoRefreshStatus: string;
 
   view: View;
   history: View[];
@@ -273,6 +283,8 @@ interface AppStore {
   addSubscription: (input: string) => Promise<void>;
   refreshShow: (id: string) => Promise<void>;
   refreshAllShows: () => Promise<void>;
+  runStartupAutoRefresh: () => Promise<void>;
+  openHomeUpdates: () => void;
   loadMoreShow: (id: string) => Promise<{ added: number; hasMore: boolean }>;
   markShowAllCompleted: (id: string, isVideo?: boolean) => Promise<void>;
   deleteShow: (id: string) => Promise<void>;
@@ -382,6 +394,57 @@ function mergeAgents(
 
 let updateDownloadCtrl: AbortController | null = null;
 
+type RefreshAllResponse = { shows: number; newEpisodes: number; failed?: number; skipped?: boolean };
+
+let inFlightRefreshAll: Promise<RefreshAllResponse> | null = null;
+
+const LAST_AUTO_ATTEMPT_KEY = "autoRefreshLastAttemptAt";
+const LAST_AUTO_STATUS_KEY = "autoRefreshLastStatus";
+
+let lastAttemptAtLocal = 0;
+try {
+  lastAttemptAtLocal = parseAutoRefreshTimestamp(localStorage.getItem(LAST_AUTO_ATTEMPT_KEY));
+} catch {
+  /* ignore */
+}
+
+function readLastAttemptShared(): number {
+  try {
+    const ls = parseAutoRefreshTimestamp(localStorage.getItem(LAST_AUTO_ATTEMPT_KEY));
+    return Math.max(lastAttemptAtLocal, ls);
+  } catch {
+    return lastAttemptAtLocal;
+  }
+}
+
+function writeLastAttemptShared(nowMs: number): void {
+  lastAttemptAtLocal = nowMs;
+  try {
+    localStorage.setItem(LAST_AUTO_ATTEMPT_KEY, String(nowMs));
+  } catch {
+    /* ignore */
+  }
+}
+
+function persistAutoRefreshStatus(atMs: number, text: string): void {
+  const formatted = formatAutoRefreshStatus(atMs, text);
+  useStore.setState({ autoRefreshStatus: formatted });
+  try {
+    localStorage.setItem(LAST_AUTO_STATUS_KEY, formatted);
+  } catch {
+    /* ignore */
+  }
+  void api.saveSettings({ [LAST_AUTO_STATUS_KEY]: formatted }).catch(() => {});
+}
+
+function readAutoRefreshStatusLocal(): string {
+  try {
+    return localStorage.getItem(LAST_AUTO_STATUS_KEY)?.trim() || "尚未自动刷新";
+  } catch {
+    return "尚未自动刷新";
+  }
+}
+
 export const useStore = create<AppStore>((set, get) => ({
   ready: false,
   health: null,
@@ -393,6 +456,7 @@ export const useStore = create<AppStore>((set, get) => ({
   showHasMore: {},
   episodeCache: {},
   refreshingAll: false,
+  autoRefreshStatus: readAutoRefreshStatusLocal(),
 
   view: { kind: "home" },
   history: [],
@@ -791,6 +855,7 @@ export const useStore = create<AppStore>((set, get) => ({
     for (const e of starred) cacheEntries[e.id] = e;
     for (const e of recent) cacheEntries[e.id] = e;
 
+    const autoRefreshStatus = settings.autoRefreshLastStatus?.trim();
     set((s) => ({
       ready: true,
       health,
@@ -803,6 +868,7 @@ export const useStore = create<AppStore>((set, get) => ({
       verifiedAgents,
       chatProviderId: initialProvider,
       chatModel,
+      ...(autoRefreshStatus ? { autoRefreshStatus } : {}),
     }));
 
     const runHeavyHydration = async () => {
@@ -946,8 +1012,21 @@ export const useStore = create<AppStore>((set, get) => ({
   refreshAllShows: async () => {
     if (get().refreshingAll) return;
     set({ refreshingAll: true });
+    const wasAutoRunning = inFlightRefreshAll !== null;
     try {
-      const res = await api.refreshAllShows();
+      if (!inFlightRefreshAll) {
+        inFlightRefreshAll = api.refreshAllShows().finally(() => {
+          inFlightRefreshAll = null;
+        });
+      }
+      const res = await inFlightRefreshAll;
+      writeLastAttemptShared(Date.now());
+      if (res.skipped) {
+        get().notify(
+          wasAutoRunning ? "订阅仍在后台刷新中，请稍候" : "其他窗口正在刷新订阅，请稍候",
+        );
+        return;
+      }
       const v = get().view;
       await Promise.all([
         get().refreshLibrary(),
@@ -955,17 +1034,19 @@ export const useStore = create<AppStore>((set, get) => ({
       ]);
       const failed = res.failed ?? 0;
       const netAction = { label: "检查网络", run: () => get().openSettings("network") };
-      if (res.skipped) {
-        get().notify("正在刷新订阅，请稍候");
-      } else if (failed > 0 && res.shows === 0) {
+      if (failed > 0 && res.shows === 0) {
         get().notify(`刷新失败（${failed} 个订阅暂不可用，请检查网络或代理）`, false, netAction);
+        persistAutoRefreshStatus(Date.now(), `${failed} 个源暂不可用`);
       } else if (failed > 0) {
         const addedPart = res.newEpisodes > 0 ? `，新增 ${res.newEpisodes} 集` : "";
         get().notify(`已刷新 ${res.shows} 个订阅${addedPart}（${failed} 个失败）`, false, netAction);
+        persistAutoRefreshStatus(Date.now(), `新增 ${res.newEpisodes} 集（${failed} 个失败）`);
       } else if (res.newEpisodes > 0) {
         get().notify(`已刷新 ${res.shows} 个订阅，新增 ${res.newEpisodes} 集`);
+        persistAutoRefreshStatus(Date.now(), `新增 ${res.newEpisodes} 集`);
       } else {
         get().notify(`已刷新 ${res.shows} 个订阅，已是最新`);
+        persistAutoRefreshStatus(Date.now(), "已是最新");
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "全部刷新失败";
@@ -974,9 +1055,80 @@ export const useStore = create<AppStore>((set, get) => ({
         false,
         NET_ERR_RE.test(msg) ? { label: "检查网络", run: () => get().openSettings("network") } : undefined,
       );
+      persistAutoRefreshStatus(Date.now(), "刷新失败");
     } finally {
       set({ refreshingAll: false });
     }
+  },
+
+  runStartupAutoRefresh: async () => {
+    if (!get().prefs.autoRefreshOnLaunch) return;
+    let lastAttemptAt = readLastAttemptShared();
+    try {
+      const s = await api.getSettings();
+      const dbAttempt = parseAutoRefreshTimestamp(s[LAST_AUTO_ATTEMPT_KEY]);
+      if (dbAttempt > lastAttemptAt) lastAttemptAt = dbAttempt;
+      const savedStatus = s[LAST_AUTO_STATUS_KEY];
+      if (savedStatus) set({ autoRefreshStatus: savedStatus });
+    } catch {
+      /* offline settings read: fall back to local attempt timestamp */
+    }
+    const nowMs = Date.now();
+    if (
+      !shouldRunStartupAutoRefresh({
+        enabled: get().prefs.autoRefreshOnLaunch,
+        hasShows: get().shows.length > 0,
+        nowMs,
+        lastAttemptAt,
+        online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+      })
+    ) {
+      return;
+    }
+    writeLastAttemptShared(nowMs);
+    void api.saveSettings({ [LAST_AUTO_ATTEMPT_KEY]: String(nowMs) }).catch(() => {});
+
+    let p: Promise<RefreshAllResponse> | null = null;
+    try {
+      p = api.refreshAllShows();
+      inFlightRefreshAll = p;
+      const res = await p;
+      if (inFlightRefreshAll === p) inFlightRefreshAll = null;
+
+      // Manual refresh took over this same in-flight promise: let it handle UI feedback.
+      if (get().refreshingAll) return;
+      if (res.skipped) return;
+
+      const summary = summarizeAutoRefresh(res);
+      persistAutoRefreshStatus(Date.now(), summary.text);
+
+      if (res.newEpisodes > 0) {
+        await get().refreshLibrary();
+        // Do not overwrite an existing toast such as update-ready or an error notice.
+        if (!get().notice && document.visibilityState !== "hidden") {
+          get().notify(`为你找到 ${res.newEpisodes} 个新单集`, true, {
+            label: "查看",
+            run: () => get().openHomeUpdates(),
+          });
+        }
+      }
+    } catch (err) {
+      if (inFlightRefreshAll && inFlightRefreshAll === p) inFlightRefreshAll = null;
+      if (!get().refreshingAll) {
+        console.warn("[PodDesk] 启动自动刷新未完成：", err);
+        persistAutoRefreshStatus(Date.now(), "网络暂不可用");
+      }
+    }
+  },
+
+  openHomeUpdates: () => {
+    try {
+      localStorage.setItem("podcast-desk-home-tab", "updates");
+    } catch {
+      /* ignore */
+    }
+    get().go({ kind: "home" });
+    window.dispatchEvent(new CustomEvent("poddesk:show-updates-tab"));
   },
 
   loadMoreShow: async (id) => {

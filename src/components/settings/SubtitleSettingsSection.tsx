@@ -12,10 +12,13 @@ const TITLE_MODES: [TitleDisplayMode, string][] = [
 ];
 
 export function SubtitleSettingsSection() {
-  const { prefs, savePrefs } = useStore(
+  const { prefs, savePrefs, autoRefreshStatus, refreshingAll, refreshAllShows } = useStore(
     useShallow((s) => ({
       prefs: s.prefs,
       savePrefs: s.savePrefs,
+      autoRefreshStatus: s.autoRefreshStatus,
+      refreshingAll: s.refreshingAll,
+      refreshAllShows: s.refreshAllShows,
     })),
   );
 
@@ -113,6 +116,53 @@ export function SubtitleSettingsSection() {
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="s-group">
+        <div className="s-group-head">
+          <span className="s-group-title">订阅更新</span>
+        </div>
+        <div className="s-card">
+          <div className="s-row">
+            <div className="s-row-meta">
+              <span className="s-row-label">打开时自动刷新订阅</span>
+              <span className="s-row-desc">每次打开应用后自动检查一次新单集，平时不后台轮询；可随时手动刷新</span>
+            </div>
+            <div className="seg-control" role="radiogroup" aria-label="打开时自动刷新订阅">
+              {(
+                [
+                  [true, "开启"],
+                  [false, "关闭"],
+                ] as [boolean, string][]
+              ).map(([val, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="radio"
+                  aria-checked={prefs.autoRefreshOnLaunch === val}
+                  className={prefs.autoRefreshOnLaunch === val ? "on" : ""}
+                  onClick={() => savePrefs({ autoRefreshOnLaunch: val })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="s-row">
+            <div className="s-row-meta">
+              <span className="s-row-label">上次刷新结果</span>
+              <span className="s-row-desc">{autoRefreshStatus}</span>
+            </div>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={refreshingAll}
+              onClick={() => void refreshAllShows()}
+            >
+              {refreshingAll ? "刷新中..." : "立即刷新全部"}
+            </button>
           </div>
         </div>
       </section>

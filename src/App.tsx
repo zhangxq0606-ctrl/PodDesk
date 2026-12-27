@@ -15,6 +15,7 @@ import { api } from "./lib/api";
 import { ask } from "./lib/confirm";
 import { SIDEBAR, triggerSidebarAnim, useLayout } from "./lib/layout";
 import { flushListen } from "./lib/listen";
+import { AUTO_REFRESH_DELAY_AFTER_SPLASH_MS } from "./lib/autoRefresh";
 
 declare global {
   interface Window {
@@ -113,6 +114,7 @@ function AppShell() {
   const [mountWorkspace, setMountWorkspace] = useState(false);
   const bootStartRef = useRef(typeof performance !== "undefined" ? performance.now() : Date.now());
   const manualSplashRef = useRef(false);
+  const startupAutoRefreshTriggeredRef = useRef(false);
   const skipSplash = useCallback(() => {
     manualSplashRef.current = false;
     setMountWorkspace(true);
@@ -160,6 +162,15 @@ function AppShell() {
     const t = window.setTimeout(() => setSplashPhase("done"), 380);
     return () => window.clearTimeout(t);
   }, [splashPhase]);
+
+  useEffect(() => {
+    if (!ready || splashPhase !== "done" || startupAutoRefreshTriggeredRef.current) return;
+    startupAutoRefreshTriggeredRef.current = true;
+    const t = window.setTimeout(() => {
+      void useStore.getState().runStartupAutoRefresh();
+    }, AUTO_REFRESH_DELAY_AFTER_SPLASH_MS);
+    return () => window.clearTimeout(t);
+  }, [ready, splashPhase]);
 
   useEffect(() => {
     if (useLayout.getState().sideDrawerOpen) {

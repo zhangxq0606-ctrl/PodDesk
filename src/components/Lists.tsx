@@ -471,6 +471,19 @@ export function HomeView() {
     return () => window.removeEventListener("keydown", onKey);
   }, [selectMode]);
 
+  useEffect(() => {
+    const onShowUpdates = () => {
+      setHomeTab("updates");
+      try {
+        localStorage.setItem(HOME_TAB_KEY, "updates");
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("poddesk:show-updates-tab", onShowUpdates);
+    return () => window.removeEventListener("poddesk:show-updates-tab", onShowUpdates);
+  }, []);
+
   const switchTab = (next: "recent" | "updates") => {
     setHomeTab(next);
     try {
