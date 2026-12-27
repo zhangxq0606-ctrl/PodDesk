@@ -84,8 +84,8 @@ function websiteTarget(rel) {
     { name: "RELEASE.macDownloadUrl", re: /(macDownloadUrl:\s*'https:\/\/github\.com\/zhangxq0606-ctrl\/PodDesk\/releases\/download\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg')/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
     { name: "#beta-facts", re: /(<span id="beta-facts">)v(\d+\.\d+\.\d+)(\s)/, repl: (_, a, _v, b) => `${a}v${version}${b}` },
     { name: "data-rel=version", re: /(<span data-rel="version">)v(\d+\.\d+\.\d+)(<\/span>)/, repl: (_, a, _v, b) => `${a}v${version}${b}` },
-    { name: "data-rel=winFileName", re: /(<span data-rel="winFileName">PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe<\/span>)/, repl: (_, a, _v, b) => `${a}${version}${b}` },
-    { name: "data-rel=macFileName", re: /(<span[^>]*data-rel="macFileName"[^>]*>PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg<\/span>)/, repl: (_, a, _v, b) => `${a}${version}${b}` },
+    { name: "data-rel=winFileName", optional: true, re: /(<span data-rel="winFileName">PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe<\/span>)/, repl: (_, a, _v, b) => `${a}${version}${b}` },
+    { name: "data-rel=macFileName", optional: true, re: /(<span[^>]*data-rel="macFileName"[^>]*>PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg<\/span>)/, repl: (_, a, _v, b) => `${a}${version}${b}` },
     { name: "winStaticHref", re: /(href="\/dl\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
     { name: "winStaticDownload", re: /(download="PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v, b) => `${a}${version}${b}` },
     { name: "macStaticHref", re: /(href="\/dl\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
@@ -97,6 +97,7 @@ function websiteTarget(rel) {
   const found = new Set();
   for (const item of patterns) {
     const m = raw.match(item.re);
+    if (!m && item.optional) continue;
     if (!m) {
       throw new Error(`${rel} 中找不到版本字段：${item.name}`);
     }

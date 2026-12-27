@@ -297,107 +297,98 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
 .fin-sub{margin-top:16px;font-size:clamp(15px,1.3vw,17px);line-height:1.68;color:var(--text2)}
 
 .fin-actions{
-  margin-top:34px;display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;
+  display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;
 }
-.btn.fin-dl{min-height:48px;padding:0 26px;font-size:15px}
-.btn.fin-dl.btn-p{box-shadow:0 12px 30px -12px rgb(214 168 86/.48)}
-.btn.fin-dl.btn-p:hover{transform:translateY(-1px)}
+.btn.fin-dl{min-height:48px;padding:0 22px;font-size:15px;width:100%}
+.btn.fin-dl.btn-p{box-shadow:none}
+.btn.fin-dl.btn-p:hover{transform:none;background:#e3b968;border-color:#e3b968}
 .btn.fin-dl.fin-sec{
-  background:rgb(19 20 22/.82);
-  border-color:color-mix(in srgb,var(--text2) 22%,var(--line));
+  background:rgb(255 255 255/.065);
+  border-color:transparent;
   color:var(--text);
 }
 .btn.fin-dl.fin-sec:hover{
-  background:var(--card);border-color:color-mix(in srgb,var(--acc) 52%,var(--line));transform:translateY(-1px);
+  background:rgb(255 255 255/.11);border-color:transparent;transform:none;
 }
 .btn.fin-dl svg.os-ico{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
 
-.fin-dl-status{
-  margin-top:16px;padding:10px 16px;border-radius:10px;
-  border:1px solid rgb(214 168 86/.28);background:rgb(19 20 22/.84);
-  display:flex;flex-direction:column;align-items:center;gap:4px;
-  font-size:12.5px;line-height:1.55;color:var(--text2);
-  max-width:min(640px,100%);
+/* 一体薄面板：双按钮 + 原位状态行 + 内置安全提示，展开不推动底部栏 */
+.fin-card{
+  width:min(580px,100%);margin-top:34px;padding:18px 20px 10px;
+  border-radius:20px;background:rgb(255 255 255/.032);
+  box-shadow:0 1px 0 rgb(255 255 255/.055) inset,0 24px 60px -40px rgb(0 0 0/.8);
 }
-.fin-dl-status[hidden]{display:none}
-.fin-dl-msg{display:inline-flex;align-items:center;gap:8px;color:var(--text)}
-.fin-dl-dot{
-  width:7px;height:7px;border-radius:50%;background:var(--acc);flex:none;
-  box-shadow:0 0 8px rgb(214 168 86/.75);
-  animation:fin-pulse 1.3s ease-in-out infinite;
+.fin-slot{
+  height:38px;display:flex;align-items:center;justify-content:center;
+  font:400 12px/1.4 var(--sans);color:var(--muted);font-variant-numeric:tabular-nums;
 }
-@keyframes fin-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.82)}}
-.fin-dl-alt{color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
-.fin-dl-alt a{color:var(--acc-text);text-decoration:none;border-bottom:1px solid rgb(214 168 86/.35);transition:color .18s,border-color .18s}
-.fin-dl-alt a:hover{color:var(--text);border-bottom-color:var(--acc)}
+.fin-slot[hidden],.fin-slot > div[hidden]{display:none}
+.fin-slot-idle{display:flex;align-items:center;justify-content:center;flex-wrap:wrap}
+.fin-slot-idle .sep,.fin-slot-live .sep{margin:0 8px;opacity:.4}
+.fin-slot-live{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:0;color:var(--text2)}
+.fin-slot-live .dot-sep{margin:0 6px;opacity:.4}
+.fin-slot-live a,.fin-slot-idle a{
+  color:var(--text2);text-decoration:none;cursor:pointer;white-space:nowrap;
+  border-bottom:1px solid rgb(196 195 190/.3);transition:color .18s,border-color .18s;
+}
+.fin-slot-live a:hover{color:var(--text);border-bottom-color:var(--text)}
 
-.fin-meta{
-  margin-top:20px;font:400 12.5px/1.6 var(--mono);color:var(--muted);
-  display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;
-}
-.fin-meta .sep{opacity:.45}
-
-.fin-guide-wrap{width:100%;margin-top:14px;display:flex;flex-direction:column;align-items:center}
+.fin-guide-wrap{width:100%;display:flex;flex-direction:column;align-items:center;border-top:1px solid rgb(255 255 255/.06)}
 .fin-guide-toggle{
-  appearance:none;border:0;background:none;padding:6px 10px;cursor:pointer;
+  appearance:none;border:0;background:none;padding:9px 10px;margin:2px 0;cursor:pointer;
   display:inline-flex;align-items:center;gap:6px;
-  font:400 12.5px/1.4 var(--sans);color:var(--muted);
-  transition:color .2s;
+  font:400 12.5px/1.4 var(--sans);color:var(--text2);transition:color .2s;
 }
-.fin-guide-toggle:hover,.fin-guide-toggle[aria-expanded="true"]{color:var(--acc-text)}
-.fin-guide-toggle svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .22s var(--ease)}
-.fin-guide-toggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+.fin-guide-toggle:hover{color:var(--text)}
+.fin-guide-toggle svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .2s var(--ease)}
+.fin-guide-wrap.open .fin-guide-toggle svg{transform:rotate(180deg)}
+
+.fin-guide-collapse{display:grid;grid-template-rows:0fr;width:100%;transition:grid-template-rows .22s var(--ease)}
+.fin-guide-wrap.open .fin-guide-collapse{grid-template-rows:1fr}
+.fin-guide-inner{overflow:hidden;min-height:0;width:100%}
 
 .fin-drawer{
-  width:min(640px,100%);margin:14px auto 0;padding:16px 20px;
-  border-radius:12px;border:1px solid var(--line);background:rgb(19 20 22/.88);
-  box-shadow:0 18px 40px -28px rgb(0 0 0/.85);
-  text-align:left;
+  width:100%;padding:8px 2px 14px;text-align:left;visibility:hidden;
+  transition:visibility 0s linear .22s;
 }
-.fin-drawer[hidden]{display:none}
-.fin-drawer-head{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-  padding-bottom:12px;border-bottom:1px solid rgb(38 40 44/.65);
+.fin-guide-wrap.open .fin-drawer{visibility:visible;transition-delay:0s}
+.fin-dtabs{
+  display:grid;grid-template-columns:1fr 1fr;width:208px;padding:3px;
+  border-radius:10px;background:#0e0f11;gap:2px;
 }
-.fin-dtabs{display:inline-flex;align-items:center;gap:16px}
 .fin-dtab{
-  appearance:none;border:0;border-bottom:1.5px solid transparent;background:none;
-  padding:2px 0 4px;cursor:pointer;font:500 12.5px/1.2 var(--sans);color:var(--muted);
-  transition:color .18s,border-color .18s;
+  appearance:none;border:0;background:none;padding:5px 12px;border-radius:8px;cursor:pointer;
+  font:500 12.5px/1.3 var(--sans);color:var(--muted);transition:background .16s,color .16s;
 }
 .fin-dtab:hover{color:var(--text2)}
-.fin-dtab.active{color:var(--acc-text);border-bottom-color:var(--acc)}
-.fin-drawer-note{font:400 11.5px/1.3 var(--sans);color:var(--muted)}
+.fin-dtab.active{background:#26282c;color:var(--text)}
 
-.fin-dpane{display:none;flex-direction:column;gap:10px;padding-top:12px}
+.fin-dpane{display:none;flex-direction:column;margin-top:15px;font:400 13px/1.65 var(--sans);color:var(--text2)}
 .fin-dpane.active{display:flex}
-.fin-dline{font-size:13px;line-height:1.6;color:var(--text2)}
+.fin-dline{margin:0}
+.fin-dline .mono{font-size:12px}
 .fin-cmd{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  padding:10px 12px 10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);
+  margin-top:11px;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 10px 9px 14px;border-radius:10px;background:#0b0c0e;
 }
 .fin-cmd code{
   flex:1;min-width:0;font:400 12px/1.5 var(--mono);color:var(--text);
-  white-space:normal;overflow-wrap:break-word;
+  white-space:normal;overflow-wrap:anywhere;
 }
 .fin-copy{
-  flex:none;appearance:none;border:1px solid rgb(214 168 86/.34);
-  background:rgb(214 168 86/.1);color:var(--acc-text);border-radius:6px;
-  padding:5px 11px;font:550 12px/1.2 var(--sans);cursor:pointer;white-space:nowrap;
-  transition:background .16s,color .16s,border-color .16s;
+  flex:none;appearance:none;border:0;background:rgb(255 255 255/.07);color:var(--text2);
+  border-radius:7px;padding:5px 11px;font:500 12px/1.3 var(--sans);cursor:pointer;
+  transition:background .16s,color .16s;white-space:nowrap;
 }
-.fin-copy:hover{background:rgb(214 168 86/.2);color:var(--text);border-color:rgb(214 168 86/.55)}
+.fin-copy:hover{background:rgb(255 255 255/.13);color:var(--text)}
 
-.fin-steps{
-  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);
-  font-size:12.5px;color:var(--text2);
+.fin-steps{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:11px}
+.win-btn{
+  display:inline-flex;align-items:center;padding:5px 14px;border-radius:4px;
+  font:400 12.5px/1.35 var(--sans);border:1px solid rgb(255 255 255/.11);
+  background:#2b2c30;color:#ecebe7;
 }
-.fin-chip{
-  display:inline-flex;align-items:center;padding:3px 10px;border-radius:6px;
-  border:1px solid var(--line);background:var(--card);color:var(--text2);font:500 12px/1.3 var(--sans);
-}
-.fin-chip.run{border-color:rgb(214 168 86/.4);background:rgb(214 168 86/.12);color:var(--acc-text)}
+.win-btn.run{background:#ecebe7;color:#161719;border-color:#ecebe7;font-weight:500}
 .fin-arrow{color:var(--muted);font-size:12px}
 
 .fin-lower{
@@ -465,15 +456,19 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
  .omni-bar{flex-wrap:wrap;padding:12px 14px;gap:8px}
  .omni-badge{margin-left:29px}
  .src-grid{grid-template-columns:1fr;gap:20px;margin-top:34px}
- .fin-actions{flex-direction:column;width:100%}
- .btn.fin-dl{width:100%}
- .fin-drawer{padding:14px 16px}
+ .fin-card{padding:14px 14px 8px;width:100%;margin-top:26px}
+ .fin-actions{grid-template-columns:1fr}
+ .fin-slot{height:auto;min-height:38px;padding:6px 0}
+ .fin-slot-idle .sep-mid{display:none}
+ .fin-slot-idle > span:last-child{display:inline-block;width:100%;margin:0}
+ .fin-slot-live{row-gap:4px}
+ .fin-drawer{padding:6px 0 12px}
  .fin-cmd{flex-direction:column;align-items:stretch;gap:10px}
- .fin-copy{align-self:flex-end}
+ .fin-copy{width:100%}
 }
 @media(prefers-reduced-motion:reduce){
- .cap .en,.cap .zh,.wb-desc,[data-reveal],.wb-stage,.omni-text,.omni-badge{transition:none!important}
- .omni-caret,.fin-dl-dot{animation:none!important}
+ .cap .en,.cap .zh,.wb-desc,[data-reveal],.wb-stage,.omni-text,.omni-badge,.fin-guide-collapse,.fin-drawer{transition:none!important}
+ .omni-caret{animation:none!important}
  [data-reveal],.wb-stage{opacity:1!important;transform:none!important}
 }
 </style>
@@ -692,64 +687,58 @@ nav.site-nav .btn{min-height:36px;padding:0 18px;font-size:13.5px}
    <h2>下一次收听，从这里开始。</h2>
    <p class="fin-sub">开源免费、本地运行，原生支持 Windows 与 macOS。</p>
 
-   <div class="fin-actions" id="fin-actions">
-    <a class="btn fin-dl btn-p" data-os="win" data-ev="dl_footer_win" data-rel-href="winProxyUrl" data-rel-download="winFileName" href="/dl/v0.5.1/PodDesk_0.5.1_x64-setup.exe" download="PodDesk_0.5.1_x64-setup.exe">
-     <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8.2v8.2H3V3zm9.8 0H21v8.2h-8.2V3zM3 12.8h8.2V21H3v-8.2zm9.8 0H21V21h-8.2v-8.2z"/></svg>
-     <span>下载 Windows 版</span>
-    </a>
-    <a class="btn fin-dl fin-sec" data-os="mac" data-ev="dl_footer_mac" data-rel-href="macProxyUrl" data-rel-download="macFileName" href="/dl/v0.5.1/PodDesk_0.5.1_aarch64.dmg" download="PodDesk_0.5.1_aarch64.dmg">
-     <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.52 12.7c-.03-2.55 2.08-3.78 2.18-3.84-1.19-1.74-3.04-1.98-3.69-2.01-1.56-.16-3.06.93-3.85.93-.8 0-2.02-.91-3.33-.88-1.7.03-3.27.99-4.15 2.52-1.78 3.08-.45 7.64 1.27 10.14.84 1.22 1.85 2.59 3.17 2.54 1.28-.05 1.76-.82 3.3-.82 1.54 0 1.98.82 3.32.79 1.38-.02 2.24-1.24 3.08-2.46.97-1.42 1.37-2.8 1.39-2.87-.03-.01-2.66-1.02-2.69-4.04zM13.99 5.3c.7-.85 1.18-2.03 1.05-3.2-1.01.04-2.24.67-2.96 1.52-.64.74-1.21 1.94-1.06 3.09 1.13.09 2.28-.56 2.97-1.41z"/></svg>
-     <span>下载 macOS 版</span>
-    </a>
-   </div>
-
-   <div class="fin-dl-status" id="fin-dl-status" hidden aria-live="polite">
-    <div class="fin-dl-msg"><i class="fin-dl-dot" aria-hidden="true"></i><span id="fin-dl-text">正在拉起下载，请留意浏览器下载栏…</span></div>
-    <div class="fin-dl-alt">
-     <span>若长时间未弹出下载，可改用：</span>
-     <a id="fin-alt-mirror" href="https://gh-proxy.com/https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.5.1/PodDesk_0.5.1_x64-setup.exe" target="_blank" rel="noreferrer">备用国内镜像</a>
-     <span aria-hidden="true">·</span>
-     <a id="fin-alt-github" data-ev="dl_github" href="https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.5.1/PodDesk_0.5.1_x64-setup.exe" target="_blank" rel="noreferrer">GitHub 原链</a>
+   <div class="fin-card">
+    <div class="fin-actions" id="fin-actions">
+     <a class="btn fin-dl btn-p" data-os="win" data-ev="dl_footer_win" data-rel-href="winProxyUrl" data-rel-download="winFileName" href="/dl/v0.5.1/PodDesk_0.5.1_x64-setup.exe" download="PodDesk_0.5.1_x64-setup.exe">
+      <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8.2v8.2H3V3zm9.8 0H21v8.2h-8.2V3zM3 12.8h8.2V21H3v-8.2zm9.8 0H21V21h-8.2v-8.2z"/></svg>
+      <span>下载 Windows 版</span>
+     </a>
+     <a class="btn fin-dl fin-sec" data-os="mac" data-ev="dl_footer_mac" data-rel-href="macProxyUrl" data-rel-download="macFileName" href="/dl/v0.5.1/PodDesk_0.5.1_aarch64.dmg" download="PodDesk_0.5.1_aarch64.dmg">
+      <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.52 12.7c-.03-2.55 2.08-3.78 2.18-3.84-1.19-1.74-3.04-1.98-3.69-2.01-1.56-.16-3.06.93-3.85.93-.8 0-2.02-.91-3.33-.88-1.7.03-3.27.99-4.15 2.52-1.78 3.08-.45 7.64 1.27 10.14.84 1.22 1.85 2.59 3.17 2.54 1.28-.05 1.76-.82 3.3-.82 1.54 0 1.98.82 3.32.79 1.38-.02 2.24-1.24 3.08-2.46.97-1.42 1.37-2.8 1.39-2.87-.03-.01-2.66-1.02-2.69-4.04zM13.99 5.3c.7-.85 1.18-2.03 1.05-3.2-1.01.04-2.24.67-2.96 1.52-.64.74-1.21 1.94-1.06 3.09 1.13.09 2.28-.56 2.97-1.41z"/></svg>
+      <span>下载 macOS 版</span>
+     </a>
     </div>
-   </div>
 
-   <div class="fin-meta">
-    <span id="beta-facts">v0.5.1 内测版</span>
-    <span class="sep" aria-hidden="true">·</span>
-    <span>Windows 10/11 <span data-rel="winSizeLabel">约 6.6 MB</span></span>
-    <span class="sep" aria-hidden="true">·</span>
-    <span>macOS M 系列 <span data-rel="macSizeLabel">约 9.0 MB</span></span>
-   </div>
-
-   <div class="fin-guide-wrap">
-    <button type="button" class="fin-guide-toggle" id="fin-guide-toggle" data-ev="guide_gatekeeper" aria-expanded="false" aria-controls="fin-drawer">
-     <span>首次安装遇系统安全提示？查看放行方式</span>
-     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-    </button>
-
-    <div class="fin-drawer" id="fin-drawer" hidden>
-     <div class="fin-drawer-head">
-      <div class="fin-dtabs" role="tablist" aria-label="选择放行指引平台">
-       <button type="button" class="fin-dtab active" data-os="mac" role="tab" aria-selected="true">macOS</button>
-       <button type="button" class="fin-dtab" data-os="win" role="tab" aria-selected="false">Windows</button>
-      </div>
-      <span class="fin-drawer-note">开源未购商业签名 · 仅首次需要</span>
+    <div class="fin-slot">
+     <div class="fin-slot-idle" id="fin-slot-idle">
+      <span id="beta-facts">v0.5.1 内测版</span><span class="sep" aria-hidden="true">·</span><span>Win 10/11 <span data-rel="winSizeLabel">约 6.6 MB</span></span><span class="sep sep-mid" aria-hidden="true">·</span><span>macOS M 系列 <span data-rel="macSizeLabel">约 9.0 MB</span></span>
      </div>
-
-     <div class="fin-dpane active" data-os="mac">
-      <p class="fin-dline">打开 <span class="mono" data-rel="macFileName">PodDesk_0.5.1_aarch64.dmg</span> 拖入「应用程序」，若提示“已损坏”，在终端运行：</p>
-      <div class="fin-cmd">
-       <code class="mono" id="macQuarantineCmd">xattr -dr com.apple.quarantine /Applications/PodDesk.app</code>
-       <button type="button" class="fin-copy" id="macCopyBtn">复制命令</button>
-      </div>
+     <div class="fin-slot-live" id="fin-dl-status" hidden aria-live="polite">
+      <span id="fin-dl-text">已开始下载，请留意下载栏</span><span class="dot-sep" aria-hidden="true">·</span><span style="white-space:nowrap"><a id="fin-alt-mirror" href="https://gh-proxy.com/https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.5.1/PodDesk_0.5.1_x64-setup.exe" target="_blank" rel="noreferrer">备用镜像</a><span aria-hidden="true" style="margin:0 6px;opacity:.4">/</span><a id="fin-alt-github" data-ev="dl_github" href="https://github.com/zhangxq0606-ctrl/PodDesk/releases/download/v0.5.1/PodDesk_0.5.1_x64-setup.exe" target="_blank" rel="noreferrer">GitHub 原链</a></span>
      </div>
+    </div>
 
-     <div class="fin-dpane" data-os="win">
-      <p class="fin-dline">运行 <span class="mono"><span data-rel="winFileName">PodDesk_0.5.1_x64-setup.exe</span></span> 若弹出「已保护你的电脑」，依次点击：</p>
-      <div class="fin-steps">
-       <span class="fin-chip">更多信息</span>
-       <span class="fin-arrow" aria-hidden="true">→</span>
-       <span class="fin-chip run">仍要运行</span>
+    <div class="fin-guide-wrap" id="fin-guide-wrap">
+     <button type="button" class="fin-guide-toggle" id="fin-guide-toggle" data-ev="guide_gatekeeper" aria-expanded="false" aria-controls="fin-drawer">
+      <span>首次安装安全提示说明</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+     </button>
+
+     <div class="fin-guide-collapse">
+      <div class="fin-guide-inner">
+       <div class="fin-drawer" id="fin-drawer" inert>
+        <div class="fin-dtabs" role="tablist" aria-label="选择放行指引平台">
+         <button type="button" class="fin-dtab active" data-os="mac" role="tab" aria-selected="true">macOS</button>
+         <button type="button" class="fin-dtab" data-os="win" role="tab" aria-selected="false">Windows</button>
+        </div>
+
+        <div class="fin-dpane active" data-os="mac">
+         <p class="fin-dline">打开安装包拖入「应用程序」后，若提示“已损坏”，在「终端」粘贴执行：</p>
+         <div class="fin-cmd">
+          <code class="mono" id="macQuarantineCmd">xattr -dr com.apple.quarantine /Applications/PodDesk.app</code>
+          <button type="button" class="fin-copy" id="macCopyBtn">复制</button>
+         </div>
+        </div>
+
+        <div class="fin-dpane" data-os="win">
+         <p class="fin-dline">首次运行若弹出「已保护你的电脑」（开源未购代码签名证书所致），依次点击：</p>
+         <div class="fin-steps" aria-label="Windows 放行步骤">
+          <span class="win-btn">更多信息</span>
+          <span class="fin-arrow" aria-hidden="true">→</span>
+          <span class="win-btn run">仍要运行</span>
+         </div>
+        </div>
+       </div>
       </div>
      </div>
     </div>
@@ -840,26 +829,29 @@ function announce(msg) { if (!liveStatus) return; liveStatus.textContent = ''; r
   if (facts) facts.textContent = `${RELEASE.version} ${RELEASE.stage}`;
 })();
 
-/* 5. 开放式收官剧场：平台自适应主次按钮、即时下载提示、渐进式放行抽屉、命令复制与 FAQ 互斥 */
+/* 5. 一体薄面板：平台自适应主次按钮、原位下载提示替换、面板内自动展开安全提示与 FAQ 互斥 */
 (function initFinaleStage() {
   const actions = $('#fin-actions');
+  const wrap = $('#fin-guide-wrap');
   const toggle = $('#fin-guide-toggle');
   const drawer = $('#fin-drawer');
-  if (!actions || !toggle || !drawer) return;
+  if (!actions || !wrap || !toggle || !drawer) return;
 
   const dlBtns = [...actions.querySelectorAll('.fin-dl')];
   const dTabs = [...drawer.querySelectorAll('.fin-dtab')];
   const dPanes = [...drawer.querySelectorAll('.fin-dpane')];
+  const slotIdle = $('#fin-slot-idle');
   const dlStatus = $('#fin-dl-status');
   const dlText = $('#fin-dl-text');
   const altMirror = $('#fin-alt-mirror');
   const altGithub = $('#fin-alt-github');
   const platHint = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
   const detectedOs = /mac|iphone|ipad/i.test(platHint) ? 'mac' : 'win';
-  let currentDlFile = '';
+  let isOpen = false;
+  let userClosedGuide = false;
+  let slotTimer = null;
 
-  const primaryBtn = dlBtns.find(b => b.dataset.os === detectedOs);
-  if (primaryBtn) actions.prepend(primaryBtn);
+  // 保持 DOM 顺序 Win 在左、Mac 在右，仅交换主次配色（避免 grid 换序错位）
   dlBtns.forEach(b => {
     const isPrimary = b.dataset.os === detectedOs;
     b.classList.toggle('btn-p', isPrimary);
@@ -876,34 +868,48 @@ function announce(msg) { if (!liveStatus) return; liveStatus.textContent = ''; r
   }
 
   function setDrawerOpen(open, os) {
-    drawer.hidden = !open;
+    isOpen = open;
+    wrap.classList.toggle('open', open);
     toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if ('inert' in drawer) drawer.inert = !open;
+    else if (open) drawer.removeAttribute('inert');
+    else drawer.setAttribute('inert', '');
     if (os) selectDrawerOs(os);
   }
 
   function showDownloadStatus(os) {
     const isMac = os === 'mac';
-    const file = isMac ? RELEASE.macFileName : RELEASE.winFileName;
-    currentDlFile = file;
-    if (dlText) dlText.textContent = `正在拉起 ${file} 下载，请留意浏览器下载栏…`;
+    const osName = isMac ? 'macOS' : 'Windows';
+    if (dlText) dlText.textContent = '已开始下载，请留意下载栏';
     if (altMirror) altMirror.href = isMac ? RELEASE.macMirrorUrl : RELEASE.winMirrorUrl;
     if (altGithub) altGithub.href = isMac ? RELEASE.macDownloadUrl : RELEASE.winDownloadUrl;
+    if (slotIdle) slotIdle.hidden = true;
     if (dlStatus) dlStatus.hidden = false;
-    announce(`正在下载 ${file}`);
+    announce(`已开始下载 ${osName} 版`);
+    clearTimeout(slotTimer);
+    slotTimer = setTimeout(() => {
+      if (dlStatus) dlStatus.hidden = true;
+      if (slotIdle) slotIdle.hidden = false;
+    }, 8000);
   }
 
   selectDrawerOs(detectedOs);
-  toggle.addEventListener('click', () => setDrawerOpen(drawer.hidden));
+  toggle.addEventListener('click', () => {
+    const next = !isOpen;
+    userClosedGuide = !next;
+    setDrawerOpen(next);
+  });
   dTabs.forEach(t => t.addEventListener('click', () => selectDrawerOs(t.dataset.os)));
   dlBtns.forEach(b => b.addEventListener('click', () => {
-    setDrawerOpen(true, b.dataset.os);
+    if (!userClosedGuide && !isOpen) setDrawerOpen(true, b.dataset.os);
+    else selectDrawerOs(b.dataset.os);
     showDownloadStatus(b.dataset.os);
   }));
   if (altMirror) altMirror.addEventListener('click', () => {
-    if (dlText && currentDlFile) dlText.textContent = `已切换备用国内镜像拉起 ${currentDlFile}，请留意浏览器下载栏…`;
+    if (dlText) dlText.textContent = '已通过备用镜像拉起下载';
   });
   if (altGithub) altGithub.addEventListener('click', () => {
-    if (dlText && currentDlFile) dlText.textContent = `已切换 GitHub 原链拉起 ${currentDlFile}，请留意浏览器下载栏…`;
+    if (dlText) dlText.textContent = '已通过 GitHub 原链拉起下载';
   });
 
   const copyBtn = $('#macCopyBtn');
