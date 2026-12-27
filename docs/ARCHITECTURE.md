@@ -42,7 +42,7 @@
 
 - **Rust 稳态执行层（低频改动）**
   - `server / routes`：托管编译后的前端静态文件，路由按域拆分为 `server/src/routes/{mod,settings,shows,episodes,ai,asr}.rs`，提供毒锁容错（`db_lock`）、活跃后台任务计数与优雅退出管控，并自动顺延探测可用 `localhost` 端口。
-  - `net`：自动读取系统代理（Windows 注册表 / macOS `scutil` / 环境变量）及手动配置并透传 `HTTPS_PROXY`；提供 GitHub 下载链接镜像回退序列（支持 `githubMirror` 自定义镜像前缀，默认直连失败后自动切换 `ghfast.top` / `gh-proxy.com`）。
+  - `net`：自动读取系统代理（Windows 注册表 / macOS `scutil` / 环境变量）及手动配置并透传 `HTTPS_PROXY`；提供 GitHub 下载链接镜像回退序列（支持 `githubMirror` 自定义镜像前缀，默认直连失败后自动切换 `gh-proxy.com`（原 `ghfast.top` 域名已下线移除））。
   - `feeds / youtube / bilibili`：统一解析 YouTube 频道（`UULF` 过滤 Shorts）/单集、B站单集（长链/`b23.tv` 短链/`?p=N` 分集，WBI 签名拉取官方及 AI 字幕，`upos-*` 优先 CDN 排序，复用桌面登录或本地 `cookies.txt`）、Apple Podcasts、Spotify 播客转查公开 RSS、小宇宙、通用 RSS 与在线音视频直链，以及本地音视频与纯文本/`.srt`/`.vtt` 字幕导入；抓取 YouTube InnerTube 字幕与 `<podcast:transcript>`；支持按需读取本地配置的 `cookies.txt` 传给 `yt-dlp` 与 B站解析。
   - `asr / cloud / transcript`：纯 Rust `symphonia` 解码、`asr_context` 热词清洗、外调 `CrispASR`（`Qwen3-ASR` / `SenseVoice`）离线转写（支持多候选镜像下载重试与失效直链清除重写）、云端 ASR 代理、碎句合并与幻觉过滤（不含 `whisper-rs`）。
   - `llm / agents`：OpenAI/Anthropic 兼容流式代理（支持 `quick` 模式按厂商自动关闭多余思考、400/422 降级重试、`CancelOnDropStream` 断连收敛与 `/api/llm/metrics` 耗时追踪）；5 种本机 CLI Agent 探测、进程级无工具只读隔离、ACP 空闲会话预热、子模型校验与长连接保活（原 `translate.rs` 谷歌翻译已于 `v0.2.1` 移除）。

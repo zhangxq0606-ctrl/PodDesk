@@ -39,7 +39,7 @@
    cargo check --manifest-path desktop/Cargo.toml
    ```
    确认前后端两份 `Cargo.lock` 同步刷新到 `<X.Y.Z>`。
-2. **核对官网与本地全检**：`npm run version:sync <X.Y.Z>` 与 `npm run version:check` 已自动同步并校验 [website/index.html](../website/index.html) 的 `RELEASE` 版本、静态 `href`/`download`、`ghfast.top` 与 GitHub 原链；人工只需同步更新 `RELEASE.winSizeLabel` / `RELEASE.macSizeLabel` 与页面静态体积标签，确保与实际 Release 附件体积相符。
+2. **核对官网与本地全检**：`npm run version:sync <X.Y.Z>` 与 `npm run version:check` 已自动同步并校验 [website/index.html](../website/index.html) 的 `RELEASE` 版本、静态 `href`/`download`、`gh-proxy.com` 与 GitHub 原链；人工只需同步更新 `RELEASE.winSizeLabel` / `RELEASE.macSizeLabel` 与页面静态体积标签，确保与实际 Release 附件体积相符。
 
    然后执行本地全量校验：
    ```bash
@@ -61,7 +61,7 @@
    `release.yml` 会先校验 `--tag v<X.Y.Z>` 与全仓 5 处版本一致，再在 `windows-latest` 与 `macos-15` 并行打包 `.exe` 与 `.dmg`，最终自动创建带 `SHA256SUMS.txt` 的 **GitHub Release 草稿（Pre-release）**。
 5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.captainxq.me/` 实地点一遍双端下载：
    - **主下载按钮**：Windows 与 macOS 各点一次，确认拉起 `PodDesk_<X.Y.Z>_x64-setup.exe` / `PodDesk_<X.Y.Z>_aarch64.dmg`，文件名与版本号对得上。
-   - **备用通道**：展开下载提示后分别点「备用国内镜像」（`ghfast.top`）与「GitHub 原链」，两者都能正常开始下载。
+   - **备用通道**：展开下载提示后分别点「备用国内镜像」（`gh-proxy.com`）与「GitHub 原链」，两者都能正常开始下载。
    - **静态兜底**：页面显示的版本号与 Windows / macOS 大小标签须与本次 Release 一致；任一不符先回改 `website/index.html` 后重新验收，再对外宣布上架。
 
 ---

@@ -90,7 +90,7 @@ function websiteTarget(rel) {
     { name: "winStaticDownload", re: /(download="PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v, b) => `${a}${version}${b}` },
     { name: "macStaticHref", re: /(href="\/dl\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
     { name: "macStaticDownload", re: /(download="PodDesk_)(\d+\.\d+\.\d+)(_aarch64\.dmg")/, repl: (_, a, _v, b) => `${a}${version}${b}` },
-    { name: "winMirrorHref", re: /(href="https:\/\/ghfast\.top\/https:\/\/github\.com\/zhangxq0606-ctrl\/PodDesk\/releases\/download\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
+    { name: "winMirrorHref", re: /(href="https:\/\/gh-proxy\.com\/https:\/\/github\.com\/zhangxq0606-ctrl\/PodDesk\/releases\/download\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
     { name: "winGithubHref", re: /(href="https:\/\/github\.com\/zhangxq0606-ctrl\/PodDesk\/releases\/download\/v)(\d+\.\d+\.\d+)(\/PodDesk_)(\d+\.\d+\.\d+)(_x64-setup\.exe")/, repl: (_, a, _v1, b, _v2, c) => `${a}${version}${b}${version}${c}` },
   ];
 

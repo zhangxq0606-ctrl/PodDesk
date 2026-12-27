@@ -1,7 +1,7 @@
 //! Download integrity: SHA-256 pinning for externally fetched binaries and models.
 //! Hashes are recorded at release time (CrispASR GitHub release asset digests,
 //! Hugging Face LFS blob OIDs) and verified after download so a compromised
-//! mirror (`ghfast.top`, `gh-proxy.com`, `hf-mirror.com`) cannot swap payloads.
+//! mirror (`gh-proxy.com`, `hf-mirror.com`) cannot swap payloads.
 use anyhow::{anyhow, Result};
 use sha2::{Digest, Sha256};
 use std::path::Path;

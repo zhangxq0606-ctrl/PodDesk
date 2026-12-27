@@ -753,7 +753,8 @@ mod tests {
             no_proxy[0],
             "https://poddesk.captainxq.me/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
         );
-        assert!(no_proxy[1].starts_with("https://ghfast.top/"));
+        assert!(no_proxy[1].starts_with("https://gh-proxy.com/"));
+        assert!(!no_proxy.iter().any(|u| u.contains("ghfast.top")));
         assert!(no_proxy.last().unwrap().starts_with("https://github.com/"));
 
         let with_proxy = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", true, "");
@@ -807,7 +808,7 @@ mod tests {
         // Tolerates unreachable channels as long as reachable channels agree.
         let ok = reconcile_sha256_observations(&[
             ("https://poddesk.captainxq.me/sums", Ok(h1.clone())),
-            ("https://ghfast.top/sums", Ok(h1.to_ascii_uppercase())),
+            ("https://gh-proxy.com/sums", Ok(h1.to_ascii_uppercase())),
             ("https://github.com/sums", Err("请求校验清单超时".into())),
         ])
         .unwrap();
@@ -816,7 +817,7 @@ mod tests {
         // Any mismatch across reachable channels fails closed immediately.
         let conflict = reconcile_sha256_observations(&[
             ("https://poddesk.captainxq.me/sums", Ok(h1)),
-            ("https://ghfast.top/sums", Ok(h2)),
+            ("https://gh-proxy.com/sums", Ok(h2)),
         ])
         .unwrap_err()
         .to_string();

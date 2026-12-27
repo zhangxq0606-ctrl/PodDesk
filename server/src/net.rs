@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) PodcastDesk/0.1";
 
-pub const PUBLIC_GITHUB_MIRRORS: &[&str] = &["https://ghfast.top", "https://gh-proxy.com"];
+pub const PUBLIC_GITHUB_MIRRORS: &[&str] = &["https://gh-proxy.com"];
 
 struct ClientState {
     configured: String,
@@ -606,12 +606,11 @@ mod tests {
         assert_eq!(github_mirror(), "");
         let with_proxy = github_release_urls_for(orig, true, "");
         assert_eq!(with_proxy[0], orig);
-        assert!(with_proxy.iter().any(|u| u.starts_with("https://ghfast.top/https://github.com/")));
         assert!(with_proxy.iter().any(|u| u.starts_with("https://gh-proxy.com/https://github.com/")));
+        assert!(!with_proxy.iter().any(|u| u.contains("ghfast.top")));
 
         let no_proxy = github_release_urls_for(orig, false, "");
-        assert!(no_proxy[0].starts_with("https://ghfast.top/https://github.com/"));
-        assert!(no_proxy[1].starts_with("https://gh-proxy.com/https://github.com/"));
+        assert!(no_proxy[0].starts_with("https://gh-proxy.com/https://github.com/"));
         assert_eq!(no_proxy.last().map(String::as_str), Some(orig));
 
         assert!(set_github_mirror("ftp://bad").is_err());
