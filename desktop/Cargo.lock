@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "podcast-desk"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "podcast-desk-desktop"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "podcast-desk",
  "serde",
