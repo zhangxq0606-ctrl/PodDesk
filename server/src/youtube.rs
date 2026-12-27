@@ -63,16 +63,21 @@ fn published_of(player: &Value) -> Option<i64> {
 
 async fn fetch_watch_publish_date(video_id: &str) -> Option<i64> {
     let url = format!("https://www.youtube.com/watch?v={video_id}");
-    let res = net::client()
-        .get(url)
-        .timeout(std::time::Duration::from_secs(6))
-        .send()
-        .await
-        .ok()?;
-    if !res.status().is_success() {
-        return None;
-    }
-    let html = res.text().await.ok()?;
+    let html = tokio::time::timeout(Duration::from_secs(6), async {
+        let res = net::client()
+            .get(url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        res.text().await.ok()
+    })
+    .await
+    .ok()
+    .flatten()?;
     for pat in [
         r#""publishDate"\s*:\s*"([^"]+)""#,
         r#""uploadDate"\s*:\s*"([^"]+)""#,
@@ -103,22 +108,23 @@ pub async fn fetch_publish_date(video_id: &str) -> Option<i64> {
         "contentCheckOk": true,
         "racyCheckOk": true
     });
-    if let Ok(Ok(res)) = tokio::time::timeout(
-        Duration::from_secs(6),
-        net::client()
+    if let Ok(Some(ts)) = tokio::time::timeout(Duration::from_secs(6), async {
+        let res = net::client()
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(Duration::from_secs(6))
             .json(&body)
-            .send(),
-    )
+            .send()
+            .await
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        let player = res.json::<Value>().await.ok()?;
+        published_of(&player)
+    })
     .await
     {
-        if res.status().is_success() {
-            if let Ok(player) = res.json::<Value>().await {
-                if let Some(ts) = published_of(&player) {
-                    return Some(ts);
-                }
-            }
-        }
+        return Some(ts);
     }
     fetch_watch_publish_date(video_id).await
 }
@@ -1028,6 +1034,11 @@ fn parse_page_json(
         .as_str()
         .or_else(|| pl_meta["title"].as_str())
         .or_else(|| data["header"]["pageHeaderRenderer"]["pageTitle"].as_str())
+        .or_else(|| {
+            data["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["title"]
+                ["dynamicTextViewModel"]["text"]["content"]
+                .as_str()
+        })
         .or_else(|| {
             data["header"]["playlistHeaderRenderer"]["title"]["simpleText"]
                 .as_str()

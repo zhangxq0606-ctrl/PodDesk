@@ -321,11 +321,12 @@ export const api = {
     return requestJson<SearchResult[]>(`/api/search?${qs.toString()}`);
   },
   refreshShow: (id: string) =>
-    requestJson<{ show: Show; episodesCount: number }>(`/api/shows/${encodeURIComponent(id)}/refresh`, {
-      method: "POST",
-    }),
+    requestJson<{ show: Show; episodesCount: number; newEpisodes?: number }>(
+      `/api/shows/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+    ),
   refreshAllShows: () =>
-    requestJson<{ shows: number; newEpisodes: number; skipped?: boolean }>("/api/shows/refresh-all", {
+    requestJson<{ shows: number; newEpisodes: number; failed?: number; skipped?: boolean }>("/api/shows/refresh-all", {
       method: "POST",
     }),
   loadMoreShow: (id: string) =>

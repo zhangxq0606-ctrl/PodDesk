@@ -98,6 +98,7 @@ export interface Prefs {
 }
 
 const PREFS_KEY = "podcast-desk-prefs";
+const NET_ERR_RE = /网络|超时|代理|连接|proxy|timeout|failed|fetch|yt-dlp|cookie|403|429|502|503|504/i;
 
 const DEFAULT_PREFS: Prefs = {
   subtitleMode: "bilingual",
@@ -915,9 +916,31 @@ export const useStore = create<AppStore>((set, get) => ({
   },
 
   refreshShow: async (id) => {
-    const res = await api.refreshShow(id);
-    await Promise.all([get().refreshLibrary(), get().loadShowEpisodes(id)]);
-    get().notify(`已刷新「${res.show.title}」（${res.episodesCount} 集）`);
+    let res: { show: Show; episodesCount: number; newEpisodes?: number };
+    try {
+      res = await api.refreshShow(id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "刷新失败，请检查网络或代理";
+      get().notify(
+        msg,
+        false,
+        NET_ERR_RE.test(msg) ? { label: "检查网络", run: () => get().openSettings("network") } : undefined,
+      );
+      return;
+    }
+    try {
+      await Promise.all([get().refreshLibrary(), get().loadShowEpisodes(id)]);
+    } catch {
+      /* ignore secondary reload error after backend refresh succeeded */
+    }
+    const added = res.newEpisodes ?? 0;
+    if (added > 0) {
+      get().notify(`已刷新「${res.show.title}」，新增 ${added} 集`);
+    } else if (typeof res.newEpisodes === "number") {
+      get().notify(`已刷新「${res.show.title}」，已是最新`);
+    } else {
+      get().notify(`已刷新「${res.show.title}」（${res.episodesCount} 集）`);
+    }
   },
 
   refreshAllShows: async () => {
@@ -930,15 +953,27 @@ export const useStore = create<AppStore>((set, get) => ({
         get().refreshLibrary(),
         v.kind === "show" ? get().loadShowEpisodes(v.id) : Promise.resolve(),
       ]);
+      const failed = res.failed ?? 0;
+      const netAction = { label: "检查网络", run: () => get().openSettings("network") };
       if (res.skipped) {
         get().notify("正在刷新订阅，请稍候");
+      } else if (failed > 0 && res.shows === 0) {
+        get().notify(`刷新失败（${failed} 个订阅暂不可用，请检查网络或代理）`, false, netAction);
+      } else if (failed > 0) {
+        const addedPart = res.newEpisodes > 0 ? `，新增 ${res.newEpisodes} 集` : "";
+        get().notify(`已刷新 ${res.shows} 个订阅${addedPart}（${failed} 个失败）`, false, netAction);
       } else if (res.newEpisodes > 0) {
         get().notify(`已刷新 ${res.shows} 个订阅，新增 ${res.newEpisodes} 集`);
       } else {
         get().notify(`已刷新 ${res.shows} 个订阅，已是最新`);
       }
     } catch (err) {
-      get().notify(err instanceof Error ? err.message : "全部刷新失败", false);
+      const msg = err instanceof Error ? err.message : "全部刷新失败";
+      get().notify(
+        msg,
+        false,
+        NET_ERR_RE.test(msg) ? { label: "检查网络", run: () => get().openSettings("network") } : undefined,
+      );
     } finally {
       set({ refreshingAll: false });
     }

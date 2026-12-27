@@ -43,13 +43,36 @@ async fn single_youtube(state: &AppState, video_id: &str) -> Result<Episode, Str
     Ok(db::get_episode(&conn, &ep.id).map_err(|e| e.to_string())?.unwrap_or(ep))
 }
 
+const YT_RSS_REFRESH_TIMEOUT_SECS: u64 = 7;
+const YT_PAGE_REFRESH_TIMEOUT_SECS: u64 = 15;
+const MAX_SYNC_PUB_CALIBRATE: usize = 12;
+
+fn normalize_episodes_for_show(show_id: &str, eps: &mut Vec<Episode>) {
+    let mut seen = HashSet::with_capacity(eps.len());
+    let mut out = Vec::with_capacity(eps.len());
+    for mut ep in std::mem::take(eps) {
+        ep.show_id = show_id.to_string();
+        ep.id = short_hash(&format!("{show_id}:{}", ep.guid), 20);
+        if seen.insert(ep.id.clone()) {
+            out.push(ep);
+        }
+    }
+    *eps = out;
+}
+
 async fn fetch_feed_with_fallback(url: &str, kind: &str) -> Result<(Show, Vec<Episode>), String> {
     match feeds::fetch_show(url, kind).await {
         Ok(pair) if !pair.1.is_empty() => Ok(pair),
         other if url.contains("playlist_id=UULF") => {
             let all = url.replace("playlist_id=UULF", "channel_id=UC");
             match feeds::fetch_show(&all, kind).await {
-                Ok(pair) => Ok(pair),
+                Ok((mut show, mut eps)) => {
+                    let canonical_id = short_hash(url, 16);
+                    show.id = canonical_id.clone();
+                    show.feed_url = url.to_string();
+                    normalize_episodes_for_show(&canonical_id, &mut eps);
+                    Ok((show, eps))
+                }
                 Err(err) => Err(other.err().map(|e| e.to_string()).unwrap_or_else(|| err.to_string())),
             }
         }
@@ -295,6 +318,12 @@ async fn fetch_youtube_initial(
 
 fn preserve_youtube_show_meta(existing: &Show, fresh: &mut Show) {
     if existing.kind == "youtube" {
+        if !existing.title.trim().is_empty() {
+            fresh.title = existing.title.clone();
+        }
+        if fresh.author.as_deref().is_none_or(|a| a.trim().is_empty()) {
+            fresh.author = existing.author.clone();
+        }
         if existing.cover.as_deref().is_some_and(|c| c.contains("yt3."))
             && fresh.cover.as_deref().is_none_or(|c| !c.contains("yt3."))
         {
@@ -303,7 +332,274 @@ fn preserve_youtube_show_meta(existing: &Show, fresh: &mut Show) {
         if fresh.description.is_none() {
             fresh.description = existing.description.clone();
         }
+        if fresh.link.is_none() {
+            fresh.link = existing.link.clone();
+        }
     }
+}
+
+struct RefreshOutcome {
+    show: Show,
+    exact_eps: Vec<Episode>,
+    page_eps: Vec<Episode>,
+    exact_pub_ids: Vec<String>,
+    init_cont: Option<youtube::ContinuationState>,
+}
+
+fn read_youtube_cont_info(conn: &rusqlite::Connection, show_id: &str) -> (HashSet<String>, bool) {
+    match db::get_blob(conn, show_id, "yt-cont").ok().flatten() {
+        Some(raw) => {
+            let buffered = serde_json::from_str::<youtube::ContinuationState>(&raw)
+                .map(|c| c.buffered.into_iter().map(|v| v.video_id).collect())
+                .unwrap_or_default();
+            (buffered, true)
+        }
+        None => (HashSet::new(), false),
+    }
+}
+
+fn merge_youtube_refresh(
+    existing: &Show,
+    rss_res: Result<(Show, Vec<Episode>), String>,
+    page_res: Result<youtube::PageBatch, String>,
+    buffered_vids: &HashSet<String>,
+    has_existing_cont: bool,
+) -> Result<RefreshOutcome, String> {
+    let (rss_pair, rss_err) = match rss_res {
+        Ok(pair) => (Some(pair), None),
+        Err(e) => (None, Some(e)),
+    };
+    let (page_batch, page_err) = match page_res {
+        Ok(batch) => (Some(batch), None),
+        Err(e) => (None, Some(e)),
+    };
+    if rss_pair.is_none() && page_batch.is_none() {
+        return Err(rss_err.or(page_err).unwrap_or_else(|| "YouTube 频道刷新失败".into()));
+    }
+
+    let mut show = existing.clone();
+    show.updated_at = now_ms();
+
+    let mut exact_eps = Vec::new();
+    let mut exact_pub_ids = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_vids = HashSet::new();
+
+    if let Some((rss_show, mut rss_eps)) = rss_pair {
+        normalize_episodes_for_show(&existing.id, &mut rss_eps);
+        if show.title.trim().is_empty() && !rss_show.title.trim().is_empty() {
+            show.title = rss_show.title;
+        }
+        if show.author.as_deref().is_none_or(|a| a.trim().is_empty()) {
+            show.author = rss_show.author;
+        }
+        if show.cover.is_none() {
+            show.cover = rss_show.cover;
+        }
+        if show.link.is_none() {
+            show.link = rss_show.link;
+        }
+        if show.description.is_none() {
+            show.description = rss_show.description;
+        }
+
+        let page_map: HashMap<&str, &youtube::PageVideo> = page_batch
+            .as_ref()
+            .map(|b| b.items.iter().map(|pv| (pv.video_id.as_str(), pv)).collect())
+            .unwrap_or_default();
+
+        for mut ep in rss_eps {
+            if !seen_ids.insert(ep.id.clone()) {
+                continue;
+            }
+            if let Some(vid) = ep.video_id.as_deref() {
+                seen_vids.insert(vid.to_string());
+                if let Some(pv) = page_map.get(vid) {
+                    ep.duration = ep.duration.or(pv.duration);
+                    ep.cover = Some(pv.cover.clone());
+                }
+            }
+            if ep.published.is_some() {
+                exact_pub_ids.push(ep.id.clone());
+            }
+            exact_eps.push(ep);
+        }
+    }
+
+    let mut page_eps = Vec::new();
+    let mut init_cont = None;
+
+    if let Some(batch) = page_batch {
+        if let Some(av) = &batch.avatar {
+            show.cover = Some(av.clone());
+        } else if show.cover.is_none() {
+            show.cover = batch.items.first().map(|i| i.cover.clone());
+        }
+        if let Some(desc) = &batch.description {
+            show.description = Some(desc.clone());
+        }
+        if show.title.trim().is_empty() {
+            if let Some(t) = &batch.title {
+                if !t.trim().is_empty() {
+                    show.title = t.clone();
+                }
+            }
+        }
+        if show.author.as_deref().is_none_or(|a| a.trim().is_empty()) {
+            show.author = batch.author.clone();
+        }
+        if show.link.is_none() {
+            show.link = batch.link.clone();
+        }
+
+        let mut candidates = Vec::new();
+        for pv in &batch.items {
+            if buffered_vids.contains(&pv.video_id) {
+                continue;
+            }
+            if seen_vids.insert(pv.video_id.clone()) {
+                candidates.push(pv.clone());
+            }
+        }
+
+        if has_existing_cont {
+            for pv in &candidates {
+                let ep = page_video_to_episode(&existing.id, pv);
+                if seen_ids.insert(ep.id.clone()) {
+                    page_eps.push(ep);
+                }
+            }
+        } else {
+            let take_n = YT_PAGE_SLICE.saturating_sub(exact_eps.len());
+            let (head, tail) = slice_page_items(candidates, take_n);
+            for pv in &head {
+                let ep = page_video_to_episode(&existing.id, pv);
+                if seen_ids.insert(ep.id.clone()) {
+                    page_eps.push(ep);
+                }
+            }
+            init_cont = build_cont_state(&batch, tail);
+        }
+    }
+
+    preserve_youtube_show_meta(existing, &mut show);
+
+    if exact_eps.is_empty() && page_eps.is_empty() {
+        if let Some(err) = rss_err.or(page_err) {
+            return Err(err);
+        }
+    }
+
+    Ok(RefreshOutcome {
+        show,
+        exact_eps,
+        page_eps,
+        exact_pub_ids,
+        init_cont,
+    })
+}
+
+async fn fetch_youtube_refresh(
+    existing: &Show,
+    buffered_vids: &HashSet<String>,
+    has_existing_cont: bool,
+) -> Result<RefreshOutcome, String> {
+    let rss_fut = async {
+        match tokio::time::timeout(
+            Duration::from_secs(YT_RSS_REFRESH_TIMEOUT_SECS),
+            fetch_feed_with_fallback(&existing.feed_url, "youtube"),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err("YouTube RSS 请求超时".into()),
+        }
+    };
+    let page_fut = async {
+        match tokio::time::timeout(
+            Duration::from_secs(YT_PAGE_REFRESH_TIMEOUT_SECS),
+            youtube::fetch_channel_initial(&existing.feed_url),
+        )
+        .await
+        {
+            Ok(Ok(batch)) => Ok(batch),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("YouTube 页面请求超时".into()),
+        }
+    };
+    let (rss_res, page_res) = tokio::join!(rss_fut, page_fut);
+    merge_youtube_refresh(existing, rss_res, page_res, buffered_vids, has_existing_cont)
+}
+
+async fn fetch_show_refresh(
+    existing: &Show,
+    buffered_vids: &HashSet<String>,
+    has_existing_cont: bool,
+) -> Result<RefreshOutcome, String> {
+    if existing.kind == "youtube" {
+        return fetch_youtube_refresh(existing, buffered_vids, has_existing_cont).await;
+    }
+    let (mut show, mut eps) = fetch_feed_with_fallback(&existing.feed_url, &existing.kind).await?;
+    show.id = existing.id.clone();
+    show.kind = existing.kind.clone();
+    normalize_episodes_for_show(&existing.id, &mut eps);
+    Ok(RefreshOutcome {
+        show,
+        exact_eps: eps,
+        page_eps: Vec::new(),
+        exact_pub_ids: Vec::new(),
+        init_cont: None,
+    })
+}
+
+fn persist_refresh_outcome(
+    state: &AppState,
+    outcome: &RefreshOutcome,
+) -> Result<(usize, Vec<(String, String)>), String> {
+    if outcome.exact_eps.is_empty() && outcome.page_eps.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let mut conn = state.db_lock();
+    db::upsert_show(&conn, &outcome.show).map_err(|e| e.to_string())?;
+    let (new_exact, new_page_targets) =
+        db::upsert_refresh_episodes(&mut conn, &outcome.exact_eps, &outcome.page_eps)
+            .map_err(|e| e.to_string())?;
+    if !outcome.exact_pub_ids.is_empty() {
+        let _ = db::mark_episodes_pub_verified(&mut conn, &outcome.exact_pub_ids);
+    }
+    if let Some(cont) = &outcome.init_cont {
+        if let Ok(raw) = serde_json::to_string(cont) {
+            let _ = db::set_blob(&conn, &outcome.show.id, "yt-cont", &raw);
+        }
+    }
+    Ok((new_exact.len() + new_page_targets.len(), new_page_targets))
+}
+
+async fn calibrate_new_youtube_pub_dates(state: &Arc<AppState>, targets: Vec<(String, String)>) {
+    if targets.is_empty() {
+        return;
+    }
+    let capped: Vec<(String, String)> = targets.into_iter().take(MAX_SYNC_PUB_CALIBRATE).collect();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        for chunk in capped.chunks(3) {
+            let mut handles = Vec::with_capacity(chunk.len());
+            for (ep_id, vid) in chunk {
+                let ep_id = ep_id.clone();
+                let vid = vid.clone();
+                handles.push(tokio::spawn(async move {
+                    (ep_id, youtube::fetch_publish_date(&vid).await)
+                }));
+            }
+            for h in handles {
+                if let Ok((ep_id, Some(ts))) = h.await {
+                    let conn = state.db_lock();
+                    let _ = db::update_episode_published(&conn, &ep_id, Some(ts));
+                    let _ = db::set_blob(&conn, &ep_id, "yt-pub-v1", "1");
+                }
+            }
+        }
+    })
+    .await;
 }
 
 pub async fn add_subscription(State(state): State<Arc<AppState>>, Json(body): Json<SubscriptionInput>) -> Response {
@@ -418,38 +714,43 @@ pub async fn remove_show(State(state): State<Arc<AppState>>, AxumPath(id): AxumP
 }
 
 pub async fn refresh_show(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
-    let existing = {
+    let (existing, buffered_vids, has_existing_cont) = {
         let conn = state.db_lock();
-        match db::get_show(&conn, &id) {
+        let show = match db::get_show(&conn, &id) {
             Ok(Some(s)) => s,
             Ok(None) => return api_error(StatusCode::NOT_FOUND, "订阅源不存在"),
             Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
+        };
+        let (buf, has_cont) = if show.kind == "youtube" {
+            read_youtube_cont_info(&conn, &show.id)
+        } else {
+            (HashSet::new(), false)
+        };
+        (show, buf, has_cont)
     };
-    let (mut show, eps) = match fetch_feed_with_fallback(&existing.feed_url, &existing.kind).await {
-        Ok(pair) => pair,
+
+    let outcome = match fetch_show_refresh(&existing, &buffered_vids, has_existing_cont).await {
+        Ok(o) => o,
         Err(e) => return api_error(StatusCode::BAD_GATEWAY, e),
     };
-    show.id = existing.id.clone();
-    show.kind = existing.kind.clone();
-    preserve_youtube_show_meta(&existing, &mut show);
-    if !eps.is_empty() {
-        let mut conn = state.db_lock();
-        if let Err(e) = db::upsert_show(&conn, &show) {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
-        if let Err(e) = db::upsert_episodes(&mut conn, &eps) {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
-        if existing.kind == "youtube" {
-            let exact_ids: Vec<String> = eps.iter().filter(|e| e.published.is_some()).map(|e| e.id.clone()).collect();
-            let _ = db::mark_episodes_pub_verified(&mut conn, &exact_ids);
-        }
-    }
+
+    let (new_episodes, new_page_targets) = match persist_refresh_outcome(&state, &outcome) {
+        Ok(res) => res,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
     if existing.kind == "youtube" {
+        calibrate_new_youtube_pub_dates(&state, new_page_targets).await;
         spawn_youtube_pub_backfill(state.clone(), existing.id);
     }
-    Json(json!({ "show": show, "episodesCount": eps.len() })).into_response()
+
+    let episodes_count = outcome.exact_eps.len() + outcome.page_eps.len();
+    Json(json!({
+        "show": outcome.show,
+        "episodesCount": episodes_count,
+        "newEpisodes": new_episodes
+    }))
+    .into_response()
 }
 
 static REFRESHING_ALL: AtomicBool = AtomicBool::new(false);
@@ -463,63 +764,92 @@ impl Drop for RefreshAllGuard {
 
 pub async fn refresh_all_shows(State(state): State<Arc<AppState>>) -> Response {
     if REFRESHING_ALL.swap(true, Ordering::SeqCst) {
-        return Json(json!({ "shows": 0, "newEpisodes": 0, "skipped": true })).into_response();
+        return Json(json!({ "shows": 0, "newEpisodes": 0, "failed": 0, "skipped": true })).into_response();
     }
     let _guard = RefreshAllGuard;
 
-    let shows = {
+    let jobs: Vec<(Show, HashSet<String>, bool)> = {
         let conn = state.db_lock();
-        match db::list_shows(&conn) {
+        let list = match db::list_shows(&conn) {
             Ok(list) => list,
             Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
+        };
+        list.into_iter()
+            .map(|s| {
+                let (buf, has_cont) = if s.kind == "youtube" {
+                    read_youtube_cont_info(&conn, &s.id)
+                } else {
+                    (HashSet::new(), false)
+                };
+                (s, buf, has_cont)
+            })
+            .collect()
     };
 
     let sem = Arc::new(tokio::sync::Semaphore::new(4));
-    let mut handles = Vec::with_capacity(shows.len());
-    for s in shows {
+    let mut handles = Vec::with_capacity(jobs.len());
+    for (s, buffered_vids, has_existing_cont) in jobs {
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire().await.ok()?;
-            let res = tokio::time::timeout(
-                Duration::from_secs(20),
-                fetch_feed_with_fallback(&s.feed_url, &s.kind),
+            let Ok(_permit) = sem.acquire().await else {
+                return Err(s.title);
+            };
+            match tokio::time::timeout(
+                Duration::from_secs(22),
+                fetch_show_refresh(&s, &buffered_vids, has_existing_cont),
             )
             .await
-            .ok()?
-            .ok()?;
-            Some((s, res))
+            {
+                Ok(Ok(outcome)) => Ok((s, outcome)),
+                _ => Err(s.title),
+            }
         }));
     }
 
     let mut refreshed_shows = 0usize;
+    let mut failed_shows = 0usize;
     let mut new_episodes = 0usize;
+    let mut all_new_page_targets = Vec::new();
+    let mut refreshed_yt_ids = Vec::new();
+
     for h in handles {
-        let Ok(Some((existing, (mut fresh, eps)))) = h.await else {
+        let Ok(Ok((existing, outcome))) = h.await else {
+            failed_shows += 1;
             continue;
         };
-        if eps.is_empty() {
+        if outcome.exact_eps.is_empty() && outcome.page_eps.is_empty() {
+            refreshed_shows += 1;
             continue;
         }
-        fresh.id = existing.id.clone();
-        fresh.kind = existing.kind.clone();
-        preserve_youtube_show_meta(&existing, &mut fresh);
-        let mut conn = state.db_lock();
-        let known = eps
-            .iter()
-            .filter(|e| conn.query_row("SELECT 1 FROM episodes WHERE id=?1", [&e.id], |_| Ok(())).is_ok())
-            .count();
-        if db::upsert_show(&conn, &fresh).is_ok() && db::upsert_episodes(&mut conn, &eps).is_ok() {
-            if existing.kind == "youtube" {
-                let exact_ids: Vec<String> = eps.iter().filter(|e| e.published.is_some()).map(|e| e.id.clone()).collect();
-                let _ = db::mark_episodes_pub_verified(&mut conn, &exact_ids);
+        match persist_refresh_outcome(&state, &outcome) {
+            Ok((added, page_targets)) => {
+                refreshed_shows += 1;
+                new_episodes += added;
+                if existing.kind == "youtube" {
+                    all_new_page_targets.extend(page_targets);
+                    refreshed_yt_ids.push(existing.id);
+                }
             }
-            refreshed_shows += 1;
-            new_episodes += eps.len().saturating_sub(known);
+            Err(_) => {
+                failed_shows += 1;
+            }
         }
     }
 
-    Json(json!({ "shows": refreshed_shows, "newEpisodes": new_episodes, "skipped": false })).into_response()
+    if !all_new_page_targets.is_empty() {
+        calibrate_new_youtube_pub_dates(&state, all_new_page_targets).await;
+    }
+    for sid in refreshed_yt_ids {
+        spawn_youtube_pub_backfill(state.clone(), sid);
+    }
+
+    Json(json!({
+        "shows": refreshed_shows,
+        "newEpisodes": new_episodes,
+        "failed": failed_shows,
+        "skipped": false
+    }))
+    .into_response()
 }
 
 pub async fn load_more_show(State(state): State<Arc<AppState>>, AxumPath(id): AxumPath<String>) -> Response {
@@ -680,5 +1010,169 @@ mod tests {
         assert_eq!(p2.len(), 30);
         assert_eq!(rest2.len(), 52);
         assert_eq!(p2[0].video_id, "vid_18");
+    }
+
+    #[test]
+    fn normalizes_fallback_episode_ids_and_deduplicates() {
+        let show_id = short_hash("https://www.youtube.com/feeds/videos.xml?playlist_id=UULFabc", 16);
+        let wrong_show_id = short_hash("https://www.youtube.com/feeds/videos.xml?channel_id=UCabc", 16);
+        let mut eps = vec![
+            Episode {
+                id: short_hash(&format!("{wrong_show_id}:vid_1"), 20),
+                show_id: wrong_show_id.clone(),
+                guid: "vid_1".into(),
+                title: "Ep 1".into(),
+                video_id: Some("vid_1".into()),
+                ..Default::default()
+            },
+            Episode {
+                id: short_hash(&format!("{wrong_show_id}:vid_1"), 20),
+                show_id: wrong_show_id,
+                guid: "vid_1".into(),
+                title: "Ep 1 dup".into(),
+                video_id: Some("vid_1".into()),
+                ..Default::default()
+            },
+        ];
+        normalize_episodes_for_show(&show_id, &mut eps);
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].show_id, show_id);
+        assert_eq!(eps[0].id, short_hash(&format!("{show_id}:vid_1"), 20));
+    }
+
+    #[test]
+    fn merge_youtube_refresh_falls_back_on_rss_503_preserves_meta_and_skips_buffered() {
+        let existing = Show {
+            id: "show_pl".into(),
+            kind: "youtube".into(),
+            title: "Dwarkesh Podcast".into(),
+            author: Some("Dwarkesh Patel".into()),
+            cover: Some("https://yt3.ggpht.com/avatar".into()),
+            feed_url: "https://www.youtube.com/feeds/videos.xml?playlist_id=PL123".into(),
+            link: Some("https://www.youtube.com/playlist?list=PL123".into()),
+            description: Some("Original desc".into()),
+            updated_at: 100,
+            unplayed: 0,
+        };
+        let batch = youtube::PageBatch {
+            title: None,
+            author: None,
+            avatar: None,
+            description: None,
+            link: None,
+            items: vec![
+                youtube::PageVideo {
+                    video_id: "new_vid".into(),
+                    title: "New Episode".into(),
+                    duration: Some(4200.0),
+                    published: Some(1_795_000_000_000), // rough relative timestamp
+                    cover: "https://i.ytimg.com/vi/new_vid/mqdefault.jpg".into(),
+                },
+                youtube::PageVideo {
+                    video_id: "old_in_db".into(),
+                    title: "Existing Episode".into(),
+                    duration: Some(3600.0),
+                    published: Some(1_794_000_000_000),
+                    cover: "https://i.ytimg.com/vi/old_in_db/mqdefault.jpg".into(),
+                },
+                youtube::PageVideo {
+                    video_id: "buffered_old".into(),
+                    title: "Buffered Historical".into(),
+                    duration: Some(3000.0),
+                    published: None,
+                    cover: "https://i.ytimg.com/vi/buffered_old/mqdefault.jpg".into(),
+                },
+            ],
+            continuation: Some("NEXT".into()),
+            api_key: Some("KEY".into()),
+            client_version: Some("2.0".into()),
+        };
+        let buffered: HashSet<String> = ["buffered_old".to_string()].into_iter().collect();
+
+        let outcome = merge_youtube_refresh(
+            &existing,
+            Err("请求失败（503）".into()),
+            Ok(batch),
+            &buffered,
+            true,
+        )
+        .unwrap();
+
+        // Title, author, avatar, and pagination cursor must be preserved
+        assert_eq!(outcome.show.title, "Dwarkesh Podcast");
+        assert_eq!(outcome.show.author.as_deref(), Some("Dwarkesh Patel"));
+        assert_eq!(outcome.show.cover.as_deref(), Some("https://yt3.ggpht.com/avatar"));
+        assert!(outcome.init_cont.is_none());
+
+        // Relative timestamps from page scrape must NOT enter exact_pub_ids
+        assert!(outcome.exact_eps.is_empty());
+        assert!(outcome.exact_pub_ids.is_empty());
+
+        // Buffered historical video is skipped; new + existing page videos are included
+        let vids: Vec<&str> = outcome
+            .page_eps
+            .iter()
+            .filter_map(|e| e.video_id.as_deref())
+            .collect();
+        assert_eq!(vids, vec!["new_vid", "old_in_db"]);
+    }
+
+    #[test]
+    fn refresh_db_upsert_preserves_exact_published_and_counts_only_brand_new() {
+        let path = std::env::temp_dir().join(format!("pdesk-refresh-test-{}.sqlite", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut conn = db::open(&path).unwrap();
+            let show_id = "show_yt".to_string();
+            let existing_ep = Episode {
+                id: short_hash(&format!("{show_id}:old_vid"), 20),
+                show_id: show_id.clone(),
+                guid: "old_vid".into(),
+                title: "Old Ep".into(),
+                published: Some(1_795_804_403_000), // exact timestamp already in DB
+                video_id: Some("old_vid".into()),
+                ..Default::default()
+            };
+            db::upsert_episodes(&mut conn, &[existing_ep.clone()]).unwrap();
+
+            let page_eps = vec![
+                Episode {
+                    id: short_hash(&format!("{show_id}:old_vid"), 20),
+                    show_id: show_id.clone(),
+                    guid: "old_vid".into(),
+                    title: "Old Ep Updated Title".into(),
+                    published: Some(1_790_000_000_000), // drifting rough relative timestamp
+                    video_id: Some("old_vid".into()),
+                    ..Default::default()
+                },
+                Episode {
+                    id: short_hash(&format!("{show_id}:new_vid"), 20),
+                    show_id: show_id.clone(),
+                    guid: "new_vid".into(),
+                    title: "Brand New Ep".into(),
+                    published: None,
+                    video_id: Some("new_vid".into()),
+                    ..Default::default()
+                },
+            ];
+
+            let (new_exact, new_page) = db::upsert_refresh_episodes(&mut conn, &[], &page_eps).unwrap();
+            assert!(new_exact.is_empty());
+            assert_eq!(new_page.len(), 1);
+            assert_eq!(new_page[0].1, "new_vid");
+
+            // Exact DB published timestamp must NOT be overwritten by page relative timestamp
+            let reloaded_old = db::get_episode(&conn, &existing_ep.id).unwrap().unwrap();
+            assert_eq!(reloaded_old.published, Some(1_795_804_403_000));
+            assert_eq!(reloaded_old.title, "Old Ep Updated Title");
+
+            // Second refresh with same batch reports 0 brand-new items
+            let (new_exact2, new_page2) = db::upsert_refresh_episodes(&mut conn, &[], &page_eps).unwrap();
+            assert!(new_exact2.is_empty());
+            assert!(new_page2.is_empty());
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }

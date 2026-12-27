@@ -123,6 +123,65 @@ pub fn upsert_older_episodes(conn: &mut Connection, eps: &[Episode]) -> Result<u
     Ok(added)
 }
 
+/// Upserts a refresh batch in one transaction:
+/// - `exact_eps` (e.g. RSS/podcast/Xiaoyuzhou) may update `published` with exact timestamps.
+/// - `page_eps` (e.g. YouTube page/browse fallback with rough or missing dates) NEVER overwrites an
+///   existing `published` value in the database.
+/// Returns `(new_exact_ids, new_page_targets)` where `new_page_targets` lists `(episode_id, video_id)`
+/// for brand-new page-only episodes that still need exact publish date calibration.
+pub fn upsert_refresh_episodes(
+    conn: &mut Connection,
+    exact_eps: &[Episode],
+    page_eps: &[Episode],
+) -> Result<(Vec<String>, Vec<(String, String)>)> {
+    let tx = conn.transaction()?;
+    let mut new_exact = Vec::new();
+    let mut new_page_targets = Vec::new();
+    {
+        let mut exists_st = tx.prepare("SELECT 1 FROM episodes WHERE id=?1")?;
+        let mut exact_st = tx.prepare(
+            "INSERT INTO episodes(id,show_id,guid,title,published,duration,audio_url,video_id,link,cover,notes,transcript_url,transcript_type,touched_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, published=COALESCE(excluded.published, episodes.published), duration=COALESCE(excluded.duration, episodes.duration),
+             audio_url=COALESCE(excluded.audio_url, episodes.audio_url), link=excluded.link, cover=COALESCE(excluded.cover, episodes.cover),
+             notes=COALESCE(excluded.notes, episodes.notes), transcript_url=excluded.transcript_url, transcript_type=excluded.transcript_type,
+             touched_at=COALESCE(excluded.touched_at, episodes.touched_at)",
+        )?;
+        for e in exact_eps {
+            if !exists_st.exists([&e.id])? {
+                new_exact.push(e.id.clone());
+            }
+            exact_st.execute(params![
+                e.id, e.show_id, e.guid, e.title, e.published, e.duration, e.audio_url, e.video_id, e.link, e.cover, e.notes,
+                e.transcript_url, e.transcript_type, e.touched_at
+            ])?;
+        }
+        let mut page_st = tx.prepare(
+            "INSERT INTO episodes(id,show_id,guid,title,published,duration,audio_url,video_id,link,cover,notes,transcript_url,transcript_type,touched_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, published=COALESCE(episodes.published, excluded.published), duration=COALESCE(excluded.duration, episodes.duration),
+             audio_url=COALESCE(episodes.audio_url, excluded.audio_url), link=COALESCE(excluded.link, episodes.link), cover=COALESCE(excluded.cover, episodes.cover),
+             notes=COALESCE(episodes.notes, excluded.notes)",
+        )?;
+        for e in page_eps {
+            let existed = exists_st.exists([&e.id])?;
+            page_st.execute(params![
+                e.id, e.show_id, e.guid, e.title, e.published, e.duration, e.audio_url, e.video_id, e.link, e.cover, e.notes,
+                e.transcript_url, e.transcript_type, e.touched_at
+            ])?;
+            if !existed {
+                if let Some(vid) = e.video_id.as_deref().filter(|v| !v.is_empty()) {
+                    new_page_targets.push((e.id.clone(), vid.to_string()));
+                } else {
+                    new_exact.push(e.id.clone());
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    Ok((new_exact, new_page_targets))
+}
+
 fn show_from(r: &rusqlite::Row) -> rusqlite::Result<Show> {
     Ok(Show {
         id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, author: r.get(3)?, cover: r.get(4)?, feed_url: r.get(5)?,
