@@ -11,7 +11,7 @@
 | **1. 代码层** | 前端工作台、Rust 后端、Tauri 桌面壳、官网源码 | GitHub `main` 分支 | 日常开发以 `main` 为唯一中转站 |
 | **2. 自动体检层（CI）** | 前端单测/构建、全仓版本校验、Win/Mac 原生编译与后端测试 | `.github/workflows/ci.yml` | 推送 `main` 或提 PR 时触发（自动跳过纯文档与 `website/` 改动） |
 | **3. 双端发版层（CD）** | 云端双端打包（Windows NSIS `.exe` + macOS `.dmg`）与校验码发布 | `.github/workflows/release.yml` | 推送 `v*.*.*` 标签（或手动触发）→ 生成 **GitHub Release 草稿** |
-| **4. 官网分发层** | 产品展示、安装放行指引与同域下载转发（含备用镜像切换） | `website/`（含 `_worker.js` / `_routes.json`）→ Cloudflare Pages | `main` 更新后由 Cloudflare Pages 自动部署至 `https://poddesk.captainxq.me/` |
+| **4. 官网分发层** | 产品展示、安装放行指引与同域下载转发（含备用镜像切换） | `website/`（含 `_worker.js` / `_routes.json`）→ Cloudflare Pages | `main` 更新后由 Cloudflare Pages 自动部署至 `https://poddesk.bitpirate.cn/` |
 
 ---
 
@@ -59,7 +59,7 @@
    git push origin v<X.Y.Z>
    ```
    `release.yml` 会先校验 `--tag v<X.Y.Z>` 与全仓 5 处版本一致，再在 `windows-latest` 与 `macos-15` 并行打包 `.exe` 与 `.dmg`，最终自动创建带 `SHA256SUMS.txt` 的 **GitHub Release 草稿（Pre-release）**。
-5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.captainxq.me/` 实地点一遍双端下载：
+5. **验收与正式上架**：在 GitHub Releases 页面从草稿下载 `.exe` 与 `.dmg` 抽检确认可正常启动后，点击 **Publish release** 公开直链（官网同域 `/dl/*` 转发仅对已公开 Release 生效，草稿状态会返回 404）；随后打开 `https://poddesk.bitpirate.cn/` 实地点一遍双端下载：
    - **主下载按钮**：Windows 与 macOS 各点一次，确认拉起 `PodDesk_<X.Y.Z>_x64-setup.exe` / `PodDesk_<X.Y.Z>_aarch64.dmg`，文件名与版本号对得上。
    - **备用通道**：展开下载提示后分别点「备用国内镜像」（`gh-proxy.com`）与「GitHub 原链」，两者都能正常开始下载。
    - **静态兜底**：页面显示的版本号与 Windows / macOS 大小标签须与本次 Release 一致；任一不符先回改 `website/index.html` 后重新验收，再对外宣布上架。

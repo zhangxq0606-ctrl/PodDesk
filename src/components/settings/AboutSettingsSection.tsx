@@ -17,7 +17,7 @@ import changelogRaw from "../../../CHANGELOG.md?raw";
 import { useStore } from "../../store";
 import { BrandMark } from "../Illustrations";
 
-const WEBSITE_URL = "https://poddesk.captainxq.me";
+const WEBSITE_URL = "https://poddesk.bitpirate.cn";
 const REPO_URL = "https://github.com/zhangxq0606-ctrl/PodDesk";
 const ISSUES_URL = "https://github.com/zhangxq0606-ctrl/PodDesk/issues";
 const RELEASES_URL = "https://github.com/zhangxq0606-ctrl/PodDesk/releases";
@@ -289,7 +289,7 @@ export function AboutSettingsSection() {
             </span>
             <div className="s-row-meta">
               <span className="s-row-label">官方网站</span>
-              <span className="s-row-desc">poddesk.captainxq.me</span>
+              <span className="s-row-desc">poddesk.bitpirate.cn</span>
             </div>
             <ExternalLink size={14} className="s-link-arrow" />
           </a>

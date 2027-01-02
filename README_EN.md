@@ -14,7 +14,7 @@ PodDesk is an AI workbench for bilingual podcasts and YouTube videos: pull trans
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-555)
 
-**[Live demo](https://poddesk.captainxq.me/) · [Download](#download--install) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose)**
+**[Live demo](https://poddesk.bitpirate.cn/) · [Download](#download--install) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose)**
 
 <br />
 
@@ -44,7 +44,7 @@ PodDesk is an AI workbench for bilingual podcasts and YouTube videos: pull trans
 
 ## Download & Install
 
-Get the latest build from the **[PodDesk website](https://poddesk.captainxq.me/#beta)** or **[GitHub Releases](https://github.com/zhangxq0606-ctrl/PodDesk/releases)** (with `SHA256SUMS.txt`).
+Get the latest build from the **[PodDesk website](https://poddesk.bitpirate.cn/#beta)** or **[GitHub Releases](https://github.com/zhangxq0606-ctrl/PodDesk/releases)** (with `SHA256SUMS.txt`).
 
 | Platform | Installer | Notes |
 |---|---|---|

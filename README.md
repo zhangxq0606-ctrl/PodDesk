@@ -14,7 +14,7 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-555)
 
-**[官网与演示](https://poddesk.captainxq.me/) · [下载安装](#下载与安装) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose)**
+**[官网与演示](https://poddesk.bitpirate.cn/) · [下载安装](#下载与安装) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/zhangxq0606-ctrl/PodDesk/issues/new/choose)**
 
 <br />
 
@@ -44,7 +44,7 @@
 
 ## 下载与安装
 
-前往 **[PodDesk 官网](https://poddesk.captainxq.me/#beta)** 或 **[GitHub Releases](https://github.com/zhangxq0606-ctrl/PodDesk/releases)**（附 `SHA256SUMS.txt`）获取最新版本：
+前往 **[PodDesk 官网](https://poddesk.bitpirate.cn/#beta)** 或 **[GitHub Releases](https://github.com/zhangxq0606-ctrl/PodDesk/releases)**（附 `SHA256SUMS.txt`）获取最新版本：
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|

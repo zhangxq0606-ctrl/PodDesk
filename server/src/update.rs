@@ -16,7 +16,7 @@ const RELEASES_API: &str = "https://api.github.com/repos/zhangxq0606-ctrl/PodDes
 const RELEASES_ATOM: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases.atom";
 const RELEASES_PAGE: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases";
 const DOWNLOAD_BASE: &str = "https://github.com/zhangxq0606-ctrl/PodDesk/releases/download";
-const WEBSITE_DL_BASE: &str = "https://poddesk.captainxq.me/dl";
+const WEBSITE_DL_BASE: &str = "https://poddesk.bitpirate.cn/dl";
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -751,7 +751,7 @@ mod tests {
         let no_proxy = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", false, "");
         assert_eq!(
             no_proxy[0],
-            "https://poddesk.captainxq.me/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
+            "https://poddesk.bitpirate.cn/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
         );
         assert!(no_proxy[1].starts_with("https://gh-proxy.com/"));
         assert!(!no_proxy.iter().any(|u| u.contains("ghfast.top")));
@@ -761,7 +761,7 @@ mod tests {
         assert!(with_proxy[0].starts_with("https://github.com/"));
         assert_eq!(
             with_proxy[1],
-            "https://poddesk.captainxq.me/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
+            "https://poddesk.bitpirate.cn/dl/v0.3.1/PodDesk_0.3.1_x64-setup.exe"
         );
 
         let with_custom = update_asset_urls("v0.3.1", "PodDesk_0.3.1_x64-setup.exe", false, "https://m.example.com/");
@@ -807,7 +807,7 @@ mod tests {
         let h2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         // Tolerates unreachable channels as long as reachable channels agree.
         let ok = reconcile_sha256_observations(&[
-            ("https://poddesk.captainxq.me/sums", Ok(h1.clone())),
+            ("https://poddesk.bitpirate.cn/sums", Ok(h1.clone())),
             ("https://gh-proxy.com/sums", Ok(h1.to_ascii_uppercase())),
             ("https://github.com/sums", Err("请求校验清单超时".into())),
         ])
@@ -816,7 +816,7 @@ mod tests {
 
         // Any mismatch across reachable channels fails closed immediately.
         let conflict = reconcile_sha256_observations(&[
-            ("https://poddesk.captainxq.me/sums", Ok(h1)),
+            ("https://poddesk.bitpirate.cn/sums", Ok(h1)),
             ("https://gh-proxy.com/sums", Ok(h2)),
         ])
         .unwrap_err()
